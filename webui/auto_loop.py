@@ -164,9 +164,16 @@ class AutoLoopController:
             # 恢复时清空内存坏代理表，允许用户修复代理后继续使用
             self._pool_bad.clear()
             self._nord_consecutive_empty = 0
+            if self._nordvpn_rotate and self._nord_rotator is not None:
+                st = self._nord_rotator.state
+                if st.node or st.ip:
+                    self._nord_rotator.mark_bad(st.node, st.ip)
+                self._request_nordvpn_rotation_locked(
+                    f"Tiếp tục chạy — bỏ qua IP cũ ({st.ip or st.node or 'NordVPN'}) để xoay node mới"
+                )
             self._pause_event.clear()
             self._state = AutoLoopState.RUNNING
-            self._last_message = "批量任务已恢复运行"
+            self._last_message = "Đã tiếp tục chạy (đang chuyển sang IP mới...)" if self._nordvpn_rotate else "批量任务已恢复运行"
         self._broadcast("state", self._snapshot())
         return {"ok": True, "state": self._state}
 
@@ -387,10 +394,11 @@ class AutoLoopController:
             rotator = nordvpn.NordVPNRotator(self._nordvpn_countries, live_fetch=True)
             info = nordvpn.get_exit_info()
             cc = (info.get("cc") or "").upper()
-            if info.get("ip") and cc in rotator.countries:
+            cur_ip = (info.get("ip") or "").strip()
+            if cur_ip and cc in rotator.countries and not rotator.is_ip_bad(cur_ip):
                 rotator.state = nordvpn.NordRotationState(
                     node=f"Hiện tại ({cc})",
-                    ip=info["ip"],
+                    ip=cur_ip,
                     cc=cc,
                     city=info.get("city") or "",
                 )
@@ -398,17 +406,23 @@ class AutoLoopController:
                     self._nord_rotator = rotator
                     self._nord_epoch = 1
                     self._last_message = (
-                        f"NordVPN sẵn sàng: {info['ip']} ({cc}), pool {rotator.pool_size} node"
+                        f"NordVPN sẵn sàng: {cur_ip} ({cc}), pool {rotator.pool_size} node (bỏ qua {rotator.bad_count} node xấu)"
                     )
                 self._broadcast("state", self._snapshot())
                 return True
 
             with self._lock:
                 self._nord_rotator = rotator
-                self._last_message = (
-                    f"🔄 IP hiện tại ({info.get('ip') or '?'} / {cc or '?'}) "
-                    f"chưa thuộc {','.join(rotator.countries)}, đang chuyển NordVPN..."
-                )
+                if cur_ip and rotator.is_ip_bad(cur_ip):
+                    rotator.state.ip = cur_ip
+                    self._last_message = (
+                        f"🔄 IP hiện tại {cur_ip} ({cc}) vừa bị chặn ở lượt trước — đang nhảy sang node mới..."
+                    )
+                else:
+                    self._last_message = (
+                        f"🔄 IP hiện tại ({cur_ip or '?'} / {cc or '?'}) "
+                        f"chưa thuộc {','.join(rotator.countries)}, đang chuyển NordVPN..."
+                    )
             self._broadcast("state", self._snapshot())
             st = rotator.rotate_next(stop_event=self._stop_event)
             with self._lock:
@@ -454,16 +468,16 @@ class AutoLoopController:
                 cur_node = rotator.state.node if rotator else ""
                 node_ok = self._nord_node_ok
 
-            if empty_streak >= 8:
+            if empty_streak >= 12:
                 self._trigger_pause_alert(
-                    "Đã xoay 8 node NordVPN liên tiếp đều bị chặn — tạm dừng để kiểm tra"
+                    "Đã xoay 12 node NordVPN liên tiếp đều bị chặn — tạm dừng để kiểm tra (bấm Tiếp tục sẽ tự nhảy sang node mới)"
                 )
                 return
 
             if rotator is None:
                 return
-            if node_ok == 0 and cur_node and not cur_node.startswith("Hiện tại"):
-                rotator.mark_bad(cur_node)
+            if node_ok == 0 and (cur_node or rotator.state.ip):
+                rotator.mark_bad(cur_node, rotator.state.ip)
 
             with self._lock:
                 self._last_message = f"🔄 Đang chuyển sang node NordVPN mới ({','.join(rotator.countries)})..."
@@ -824,10 +838,20 @@ class AutoLoopController:
                         if not self._stop_on_reject:
                             db.mark_failed(current_account["email"], f"[pre_send_network] 代理重试耗尽: {err}")
 
+                    err_low = err.lower()
+                    is_mail_err = (
+                        "peemail" in err_low
+                        or "otp_timeout" in cat
+                        or "imap" in err_low
+                        or "mail_provider" in err_low
+                    )
                     is_ip_reject = (
-                        cat in ("server_rejected",)
-                        or "registrationblocked" in err.lower()
-                        or ("403" in err and "peemail" not in err.lower())
+                        cat in ("server_rejected", "disclosure_conflict", "geo_gated", "http_error", "pre_send_network")
+                        or "registrationblocked" in err_low
+                        or "age" in err_low
+                        or "403" in err_low
+                        or "429" in err_low
+                        or (self._nordvpn_rotate and not is_mail_err)
                     )
                     with self._lock:
                         self._registered_fail += 1

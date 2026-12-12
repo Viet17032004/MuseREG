@@ -675,6 +675,42 @@ def test_nordvpn_rotator_and_autoloop_mock():
                 assert snap["registered_fail"] == 1, snap
                 assert snap["ip_switches"] == 2, snap
                 assert snap["nordvpn"]["node"] == "New Zealand #92", snap
+
+            # Kiểm tra nhớ cursor & IP/node xấu xuyên suốt các lần khởi tạo lại + ưu tiên node mới số cao
+            ordered = sorted(
+                [
+                    {"name": "Taiwan #214", "cc": "TW", "station": "10.0.0.1", "load": 5},
+                    {"name": "Taiwan #252", "cc": "TW", "station": "10.0.0.2", "load": 15},
+                    {"name": "Taiwan #251", "cc": "TW", "station": "10.0.0.3", "load": 25},
+                ],
+                key=nordvpn._node_sort_key,
+            )
+            assert [x["name"] for x in ordered] == ["Taiwan #252", "Taiwan #251", "Taiwan #214"], ordered
+
+            nordvpn.reset_nord_memory()
+            r_p1 = nordvpn.NordVPNRotator(["TW"], nodes=ordered, persist=True)
+            pick1 = r_p1.next_node()
+            assert pick1["name"] == "Taiwan #252"
+            r_p1.mark_bad("Taiwan #252", "10.0.0.2")
+
+            # Khởi tạo lại NordVPNRotator (giả lập bấm Dừng -> Bắt đầu lại hoặc mở lại app)
+            r_p2 = nordvpn.NordVPNRotator(["TW"], nodes=ordered, persist=True)
+            pick2 = r_p2.next_node()
+            assert pick2["name"] == "Taiwan #251"
+            assert r_p2.is_ip_bad("10.0.0.2") is True
+
+            # Kiểm tra resume() ép xoay node mới thay vì chạy lại IP vừa tạm dừng
+            ctrl_res = auto_loop.AutoLoopController()
+            ctrl_res._nordvpn_rotate = True
+            ctrl_res._state = auto_loop.AutoLoopState.PAUSED
+            ctrl_res._pause_event.set()
+            ctrl_res._nord_rotator = r_p2
+            r_p2.state = nordvpn.NordRotationState(node="Taiwan #251", ip="10.0.0.3", cc="TW")
+            res_out = ctrl_res.resume()
+            assert res_out["ok"] is True
+            assert ctrl_res._nord_rotate_needed is True
+            assert r_p2.is_ip_bad("10.0.0.3") is True
+            nordvpn.reset_nord_memory()
             print("[PASS] nordvpn_rotator_and_autoloop_mock")
         finally:
             db.close_connections()

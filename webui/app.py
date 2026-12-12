@@ -805,11 +805,23 @@ def api_auto_status():
 def api_nordvpn_status():
     info = nordvpn.get_exit_info()
     countries = nordvpn.DEFAULT_COUNTRIES
+    mem = nordvpn._load_nord_memory()
+    now = time.time()
+    bad_nodes = nordvpn._prune_bad_map(mem.get("bad_nodes") or {}, now)
+    bad_ips = nordvpn._prune_bad_map(mem.get("bad_ips") or {}, now)
     return {
         "ok": bool(info.get("ip")),
         "exit": info,
         "pool_counts": {cc: len(nordvpn.STATIC_NODES[cc]) for cc in countries},
+        "bad_nodes_count": len(bad_nodes),
+        "bad_ips_count": len(bad_ips),
     }
+
+
+@app.post("/api/nordvpn/reset_bad")
+def api_nordvpn_reset_bad():
+    nordvpn.reset_nord_memory()
+    return {"ok": True}
 
 
 @app.post("/api/nordvpn/rotate")

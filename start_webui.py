@@ -44,6 +44,23 @@ def _ensure_dependencies():
         subprocess.check_call(cmd)
 
 
+def _maybe_auto_update_on_boot(force_check: bool = False) -> None:
+    try:
+        sys.path.insert(0, str(ROOT))
+        from webui import db, updater
+        db.init_db()
+        cfg = updater.get_update_config()
+        if not force_check and not cfg.get("auto_update"):
+            return
+        chk = updater.check_for_updates(timeout=6.0)
+        if chk.get("ok") and chk.get("update_available"):
+            print(f"[Updater] Phat hien ban moi v{chk.get('remote_version')} ({chk.get('remote_sha')}), dang tu cap nhat...")
+            res = updater.apply_update(timeout=45.0)
+            print(f"[Updater] Da cap nhat {res.get('updated_files')} tep thanh cong!")
+    except Exception as exc:
+        print(f"[Updater] Bo qua kiem tra cap nhat luc khoi dong: {exc}")
+
+
 def _run_supervisor(args) -> int:
     import subprocess
     child_cmd = [
@@ -57,8 +74,15 @@ def _run_supervisor(args) -> int:
         child_cmd.append("--reload")
     env = dict(os.environ)
     env["REGMUSE_SUPERVISOR"] = "1"
+    env["REGMUSE_HOST"] = args.host
+    env["REGMUSE_PORT"] = str(args.port)
+    first_run = True
     while True:
-        rc = subprocess.call(child_cmd, cwd=str(ROOT), env=env)
+        cmd = list(child_cmd)
+        if first_run and args.auto_update:
+            cmd.append("--auto-update")
+        first_run = False
+        rc = subprocess.call(cmd, cwd=str(ROOT), env=env)
         if rc == 42:
             print("\n[Updater] Da ap dung ban cap nhat moi, dang khoi dong lai WebUI...\n")
             if "--no-browser" not in child_cmd:
@@ -74,12 +98,17 @@ def main():
     ap.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     ap.add_argument("--reload", action="store_true", help="开发模式 (代码改动自动重启)")
     ap.add_argument("--supervisor", action="store_true", help="Giám sát và tự khởi động lại khi cập nhật")
+    ap.add_argument("--auto-update", action="store_true", help="Tự kiểm tra và cập nhật trước khi khởi động")
     args = ap.parse_args()
 
     _ensure_dependencies()
 
     if args.supervisor:
         raise SystemExit(_run_supervisor(args))
+
+    os.environ["REGMUSE_HOST"] = args.host
+    os.environ["REGMUSE_PORT"] = str(args.port)
+    _maybe_auto_update_on_boot(force_check=args.auto_update)
 
     sys.path.insert(0, str(ROOT))
     import uvicorn

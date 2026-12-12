@@ -27,6 +27,6 @@ if not exist ".venv\Scripts\python.exe" (
     echo [OK] Da co .venv san sang.
 )
 
-echo [3/3] Dang mo RegMuse WebUI (co che do tu khoi dong lai khi cap nhat)...
-".venv\Scripts\python.exe" start_webui.py --port 8766 --supervisor
+echo [3/3] Dang mo RegMuse WebUI (tu kiem tra cap nhat & tu khoi dong lai)...
+".venv\Scripts\python.exe" start_webui.py --port 8766 --supervisor --auto-update
 pause

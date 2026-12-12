@@ -131,6 +131,7 @@ def get_update_config() -> dict:
     repo = (db.get_setting("update_repo") or "").strip()
     branch = (db.get_setting("update_branch") or "").strip() or "main"
     token = (db.get_setting("update_token") or "").strip()
+    auto_update = (db.get_setting("update_auto") or "0") == "1"
     if not repo:
         origin = _git_output("remote", "get-url", "origin")
         parsed = parse_github_repo(origin)
@@ -142,10 +143,16 @@ def get_update_config() -> dict:
         "repo": repo,
         "branch": branch,
         "has_token": bool(token),
+        "auto_update": auto_update,
     }
 
 
-def save_update_config(repo: str, branch: str = "main", token: Optional[str] = None) -> dict:
+def save_update_config(
+    repo: str,
+    branch: str = "main",
+    token: Optional[str] = None,
+    auto_update: Optional[bool] = None,
+) -> dict:
     cleaned_repo = (repo or "").strip()
     if cleaned_repo:
         parsed = parse_github_repo(cleaned_repo)
@@ -157,6 +164,8 @@ def save_update_config(repo: str, branch: str = "main", token: Optional[str] = N
     db.set_setting("update_branch", cleaned_branch)
     if token is not None:
         db.set_setting("update_token", token.strip())
+    if auto_update is not None:
+        db.set_setting("update_auto", "1" if auto_update else "0")
     return get_update_config()
 
 
@@ -361,3 +370,42 @@ def apply_update(timeout: float = 60.0) -> dict:
 
 def has_supervisor() -> bool:
     return os.environ.get("REGMUSE_SUPERVISOR") == "1"
+
+
+def schedule_self_restart(delay_s: float = 0.6) -> None:
+    """Gracefully shut down the current WebUI process and relaunch cleanly."""
+    import threading
+
+    host = os.environ.get("REGMUSE_HOST") or "127.0.0.1"
+    port = os.environ.get("REGMUSE_PORT") or "8766"
+
+    def _do_restart():
+        time.sleep(max(0.2, delay_s))
+        if has_supervisor():
+            os._exit(RESTART_EXIT_CODE)
+            return
+        # No supervisor wrapper: spawn a detached helper that waits briefly then starts --supervisor
+        helper_code = (
+            "import subprocess, sys, time; "
+            "time.sleep(1.5); "
+            "subprocess.Popen([sys.executable, 'start_webui.py', '--host', %r, '--port', %r, '--no-browser', '--supervisor'], cwd=%r)"
+            % (host, str(port), str(ROOT))
+        )
+        flags = (
+            getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+        try:
+            subprocess.Popen(
+                [sys.executable, "-c", helper_code],
+                cwd=str(ROOT),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=flags,
+            )
+        except Exception:
+            pass
+        os._exit(0)
+
+    threading.Thread(target=_do_restart, daemon=True).start()

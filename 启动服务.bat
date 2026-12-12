@@ -31,7 +31,11 @@ if %errorlevel% equ 0 (
     echo [OK] Muse 注册 WebUI 已在运行 (端口: 8766)
 ) else (
     echo [..] 正在启动 Muse 注册 WebUI 服务 (端口: 8766)...
-    start "Muse-WebUI" /min cmd /c "cd /d "%BASE_DIR%" && python start_webui.py --port 8766 --no-browser"
+    if exist "%BASE_DIR%\.venv\Scripts\python.exe" (
+        start "Muse-WebUI" /min cmd /c "cd /d "%BASE_DIR%" && ".venv\Scripts\python.exe" start_webui.py --port 8766 --no-browser --supervisor"
+    ) else (
+        start "Muse-WebUI" /min cmd /c "cd /d "%BASE_DIR%" && python start_webui.py --port 8766 --no-browser --supervisor"
+    )
     ping 127.0.0.1 -n 4 >nul
 )
 

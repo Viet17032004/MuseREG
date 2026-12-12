@@ -338,8 +338,8 @@ def test_db_and_fastapi_routes():
             from webui import updater
             r_ver = client.get("/api/system/version")
             assert r_ver.status_code == 200 and r_ver.json()["version"]
-            r_ucfg = client.post("/api/system/update/config", json={"repo": "demo-user/RegMuse", "branch": "main"})
-            assert r_ucfg.status_code == 200 and r_ucfg.json()["repo"] == "https://github.com/demo-user/RegMuse"
+            r_ucfg = client.post("/api/system/update/config", json={"repo": "demo-user/RegMuse", "branch": "main", "auto_update": True})
+            assert r_ucfg.status_code == 200 and r_ucfg.json()["repo"] == "https://github.com/demo-user/RegMuse" and r_ucfg.json()["auto_update"] is True
             with tempfile.TemporaryDirectory() as u_tmp:
                 src = Path(u_tmp) / "src"
                 dst = Path(u_tmp) / "dst"

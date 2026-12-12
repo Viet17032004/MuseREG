@@ -8,6 +8,7 @@ import { useStatsStore } from '@/stores/stats'
 import { useRuntimeStore } from '@/stores/runtime'
 import {
   getSystemVersion, saveUpdateConfig, checkSystemUpdate, applySystemUpdate,
+  autoStatus, crossInviteStatus,
 } from '@/api/register'
 import museregLogo from '@/assets/musereg-logo.png'
 
@@ -59,8 +60,11 @@ const updateVisible = ref(false)
 const updateSaving = ref(false)
 const updateChecking = ref(false)
 const updateApplying = ref(false)
-const sysInfo = ref({ version: '2.2.0', sha: '', repo: '', branch: 'main', has_token: false, supervisor: false })
-const updateForm = ref({ repo: '', branch: 'main', token: '' })
+const sysInfo = ref({
+  version: '2.2.0', sha: '', repo: '', branch: 'main',
+  has_token: false, supervisor: false, auto_update: false,
+})
+const updateForm = ref({ repo: '', branch: 'main', token: '', auto_update: false })
 const updateCheckRes = ref(null)
 
 async function loadSysVersion() {
@@ -69,7 +73,11 @@ async function loadSysVersion() {
     sysInfo.value = r
     updateForm.value.repo = r.repo || ''
     updateForm.value.branch = r.branch || 'main'
-  } catch (_) {}
+    updateForm.value.auto_update = !!r.auto_update
+    return r
+  } catch (_) {
+    return null
+  }
 }
 
 function openUpdateModal() {
@@ -84,10 +92,11 @@ async function onSaveUpdateConfig() {
       repo: updateForm.value.repo.trim(),
       branch: updateForm.value.branch.trim() || 'main',
       token: updateForm.value.token.trim() ? updateForm.value.token.trim() : undefined,
+      auto_update: !!updateForm.value.auto_update,
     })
     sysInfo.value = { ...sysInfo.value, ...r }
     updateForm.value.token = ''
-    ElMessage.success('Đã lưu nguồn cập nhật GitHub')
+    ElMessage.success('Đã lưu cấu hình tự cập nhật GitHub')
   } catch (e) {
     ElMessage.error(e.message)
   } finally {
@@ -95,19 +104,37 @@ async function onSaveUpdateConfig() {
   }
 }
 
-async function onCheckUpdate() {
+async function onCheckUpdate(silent = false) {
   updateChecking.value = true
   try {
     const r = await checkSystemUpdate()
     updateCheckRes.value = r
-    if (!r.ok) ElMessage.warning(r.error || 'Không kiểm tra được bản mới')
-    else if (r.update_available) ElMessage.success(`Có bản mới: v${r.remote_version} (${r.remote_sha || 'new'})`)
-    else ElMessage.info('Bạn đang dùng phiên bản mới nhất')
+    if (!silent) {
+      if (!r.ok) ElMessage.warning(r.error || 'Không kiểm tra được bản mới')
+      else if (r.update_available) ElMessage.success(`Có bản mới: v${r.remote_version} (${r.remote_sha || 'new'})`)
+      else ElMessage.info('Bạn đang dùng phiên bản mới nhất')
+    }
+    return r
   } catch (e) {
-    ElMessage.error('Kiểm tra cập nhật thất bại: ' + e.message)
+    if (!silent) ElMessage.error('Kiểm tra cập nhật thất bại: ' + e.message)
+    return null
   } finally {
     updateChecking.value = false
   }
+}
+
+async function waitForServerAndReload() {
+  for (let i = 0; i < 30; i++) {
+    await new Promise((res) => setTimeout(res, 700))
+    try {
+      const resp = await fetch('/api/health', { cache: 'no-store' })
+      if (resp.ok) {
+        window.location.reload()
+        return
+      }
+    } catch (_) {}
+  }
+  window.location.reload()
 }
 
 async function onApplyUpdate() {
@@ -115,12 +142,12 @@ async function onApplyUpdate() {
   try {
     const r = await applySystemUpdate({ restart: true })
     if (r.will_restart) {
-      ElMessage.success(`Đã cập nhật ${r.updated_files} tệp lên v${r.version}! Đang khởi động lại WebUI...`)
-      setTimeout(() => window.location.reload(), 2500)
+      ElMessage.success(`Đã cập nhật ${r.updated_files} tệp lên v${r.version}! Server đang tự tắt để mở lại...`)
+      await waitForServerAndReload()
     } else {
-      ElMessage.success(`Đã cập nhật ${r.updated_files} tệp lên v${r.version}! Hãy tắt và mở lại WebUI để áp dụng code Python mới.`)
+      ElMessage.success(`Đã cập nhật ${r.updated_files} tệp lên v${r.version}!`)
       await loadSysVersion()
-      await onCheckUpdate()
+      await onCheckUpdate(true)
     }
   } catch (e) {
     ElMessage.error('Cập nhật thất bại: ' + e.message)
@@ -129,11 +156,29 @@ async function onApplyUpdate() {
   }
 }
 
+async function checkAutoUpdateOnMount() {
+  const info = await loadSysVersion()
+  const chk = await onCheckUpdate(true)
+  if (!info?.auto_update || !chk?.ok || !chk?.update_available) return
+  try {
+    const [a, c] = await Promise.all([
+      autoStatus().catch(() => ({ state: 'idle' })),
+      crossInviteStatus().catch(() => ({ state: 'idle' })),
+    ])
+    if (['running', 'paused', 'stopping'].includes(a.state) || ['running', 'stopping'].includes(c.state)) {
+      ElMessage.info(`Có bản mới v${chk.remote_version} — chờ phiên đang chạy hoàn tất rồi cập nhật.`)
+      return
+    }
+  } catch (_) {}
+  ElMessage.info(`Phát hiện bản mới v${chk.remote_version} — đang tự tắt để cập nhật & khởi động lại...`)
+  await onApplyUpdate()
+}
+
 onMounted(() => {
   theme.apply()
   statsStore.startPolling()
   runtime.connectAutoStream()
-  loadSysVersion()
+  checkAutoUpdateOnMount()
 })
 </script>
 <template>
@@ -237,6 +282,11 @@ onMounted(() => {
               <el-input v-model="updateForm.token" type="password" show-password placeholder="ghp_... (tùy chọn)" />
             </el-form-item>
           </div>
+          <el-form-item>
+            <el-checkbox v-model="updateForm.auto_update">
+              Tự động tắt, cập nhật &amp; khởi động lại khi phát hiện bản mới
+            </el-checkbox>
+          </el-form-item>
         </el-form>
 
         <el-alert
@@ -263,8 +313,8 @@ onMounted(() => {
 
         <template #footer>
           <el-button :loading="updateSaving" @click="onSaveUpdateConfig">Lưu cấu hình</el-button>
-          <el-button :loading="updateChecking" type="primary" plain @click="onCheckUpdate">Kiểm tra bản mới</el-button>
-          <el-button :loading="updateApplying" type="success" @click="onApplyUpdate">Cập nhật ngay</el-button>
+          <el-button :loading="updateChecking" type="primary" plain @click="onCheckUpdate(false)">Kiểm tra bản mới</el-button>
+          <el-button :loading="updateApplying" type="success" @click="onApplyUpdate">Tự tắt, Cập nhật &amp; Mở lại</el-button>
         </template>
       </el-dialog>
     </el-container>

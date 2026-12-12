@@ -1064,6 +1064,7 @@ class UpdateConfigReq(BaseModel):
     repo: str = ""
     branch: str = "main"
     token: Optional[str] = None
+    auto_update: Optional[bool] = None
 
 
 class UpdateApplyReq(BaseModel):
@@ -1085,7 +1086,7 @@ def api_system_version():
 @app.post("/api/system/update/config")
 def api_system_update_config(req: UpdateConfigReq):
     try:
-        cfg = updater.save_update_config(req.repo, req.branch, req.token)
+        cfg = updater.save_update_config(req.repo, req.branch, req.token, req.auto_update)
         return {"ok": True, **cfg}
     except ValueError as exc:
         raise HTTPException(400, str(exc))
@@ -1102,16 +1103,9 @@ def api_system_update_apply(req: UpdateApplyReq):
         res = updater.apply_update()
     except Exception as exc:
         raise HTTPException(500, str(exc))
-    will_restart = bool(req.restart and updater.has_supervisor())
+    will_restart = bool(req.restart)
     if will_restart:
-        import os
-        import threading
-
-        def _exit_soon():
-            time.sleep(0.6)
-            os._exit(updater.RESTART_EXIT_CODE)
-
-        threading.Thread(target=_exit_soon, daemon=True).start()
+        updater.schedule_self_restart(delay_s=0.6)
     return {**res, "will_restart": will_restart}
 
 

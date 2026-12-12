@@ -113,7 +113,9 @@ def _do_register(
             })
 
         def _on_early_save(res: MuseRegisterResult) -> None:
-            db.save_registered(res.to_db_dict())
+            d_early = res.to_db_dict()
+            d_early["password"] = d_early.get("password") or account.get("password") or ""
+            db.save_registered(d_early)
             log.info(f"[register] 账号核心凭证已早落盘: {res.email}")
 
         def _on_own_code(own_code: str, owner_email: str) -> None:
@@ -147,6 +149,7 @@ def _do_register(
 
         result = flow.run_register(mail)
         d = result.to_db_dict()
+        d["password"] = d.get("password") or account.get("password") or ""
         db.save_registered(d)
         if is_pooled:
             db.mark_done(email)
@@ -188,6 +191,7 @@ def _do_register(
 
         if exc.registered and flow is not None:
             d = flow.result.to_db_dict()
+            d["password"] = d.get("password") or account.get("password") or ""
             db.save_registered(d)
             if is_pooled:
                 db.mark_done(email)

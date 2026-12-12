@@ -157,6 +157,11 @@ def init_db():
         if col not in reg_cols:
             con.execute(f"ALTER TABLE registered ADD COLUMN {col} TEXT")
             con.commit()
+    if "deleted_at" not in reg_cols:
+        con.execute("ALTER TABLE registered ADD COLUMN deleted_at REAL")
+        con.commit()
+    con.execute("CREATE INDEX IF NOT EXISTS idx_registered_deleted ON registered(deleted_at)")
+    con.commit()
 
 
 # ════════════════════════ 邮箱号池 ════════════════════════
@@ -692,8 +697,8 @@ def save_registered(d: dict) -> None:
             "INSERT OR REPLACE INTO registered "
             "(email, password, account_id, access_token, session_token, refresh_token, "
             "id_token, device_id, csrf_token, cookie_header, totp_secret, totp_factor_id, "
-            "status, stage, own_code, used_invite_code, ip, extra_json, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "status, stage, own_code, used_invite_code, ip, extra_json, created_at, deleted_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
             (
                 email,
                 pick("password"),
@@ -719,7 +724,12 @@ def save_registered(d: dict) -> None:
         con.commit()
 
 
-def update_live_check(email: str, live_info: dict, own_code: str = "") -> None:
+def update_live_check(
+    email: str,
+    live_info: dict,
+    own_code: str = "",
+    invite_info: Optional[dict] = None,
+) -> None:
     email = (email or "").strip().lower()
     if not email:
         return
@@ -735,6 +745,8 @@ def update_live_check(email: str, live_info: dict, own_code: str = "") -> None:
             except Exception:
                 extra = {}
         extra["live_check"] = live_info
+        if isinstance(invite_info, dict) and invite_info:
+            extra["invite_info"] = invite_info
         final_own = (own_code or "").strip() or (row["own_code"] or "").strip()
         con.execute(
             "UPDATE registered SET extra_json=?, own_code=? WHERE email=?",
@@ -750,7 +762,9 @@ def update_redemption(
     used_code: str = "",
     own_code: str = "",
     session_token: str = "",
+    cookie_header: str = "",
     vm_id: str = "",
+    invite_info: Optional[dict] = None,
 ) -> None:
     email = (email or "").strip().lower()
     if not email:
@@ -761,37 +775,125 @@ def update_redemption(
         if not row:
             return
         final_sess = (session_token or "").strip() or (row["session_token"] or "")
-        final_cookie = f"hatch_sess={final_sess}" if final_sess else (row["cookie_header"] or "")
+        existing_cookie = (row["cookie_header"] or "").strip()
+        explicit_cookie = (cookie_header or "").strip()
+        if explicit_cookie:
+            final_cookie = explicit_cookie
+        elif existing_cookie and "; " in existing_cookie:
+            final_cookie = existing_cookie
+        else:
+            final_cookie = f"hatch_sess={final_sess}" if final_sess else existing_cookie
         final_own = (own_code or "").strip() or (row["own_code"] or "")
         final_used = (used_code or "").strip() or (row["used_invite_code"] or "")
         final_vm = (vm_id or "").strip() or (row["device_id"] or "")
+        extra = {}
+        if row["extra_json"]:
+            try:
+                extra = json.loads(row["extra_json"])
+            except Exception:
+                extra = {}
+        if isinstance(invite_info, dict) and invite_info:
+            extra["invite_info"] = invite_info
         con.execute(
             "UPDATE registered SET status=?, stage='own_code', used_invite_code=?, "
-            "own_code=?, session_token=?, cookie_header=?, device_id=? WHERE email=?",
-            (status, final_used, final_own, final_sess, final_cookie, final_vm, email),
+            "own_code=?, session_token=?, cookie_header=?, device_id=?, extra_json=? WHERE email=?",
+            (
+                status,
+                final_used,
+                final_own,
+                final_sess,
+                final_cookie,
+                final_vm,
+                json.dumps(extra, ensure_ascii=False) if extra else None,
+                email,
+            ),
         )
         con.commit()
 
 
-def _registered_where(filt: str) -> str:
+def increment_inviter_use(email: str) -> None:
+    """Update cached inviter use_count/uses_remaining in extra_json after a confirmed redeem."""
+    email = (email or "").strip().lower()
+    if not email:
+        return
+    with _lock:
+        con = _conn()
+        row = con.execute("SELECT extra_json FROM registered WHERE email=?", (email,)).fetchone()
+        if not row:
+            return
+        extra = {}
+        if row["extra_json"]:
+            try:
+                extra = json.loads(row["extra_json"])
+            except Exception:
+                extra = {}
+        meta = dict(extra.get("invite_info") or {})
+        max_u = int(meta.get("max_uses") or 30)
+        cur_u = int(meta.get("use_count") or 0) + 1
+        meta["max_uses"] = max_u
+        meta["use_count"] = cur_u
+        meta["uses_remaining"] = max(0, max_u - cur_u)
+        if not meta.get("reward_title"):
+            meta["reward_title"] = "You've earned 1 billion Muse tokens"
+            meta["reward_body"] = f"{cur_u} friend(s) redeemed your code."
+        extra["invite_info"] = meta
+        con.execute(
+            "UPDATE registered SET extra_json=? WHERE email=?",
+            (json.dumps(extra, ensure_ascii=False), email),
+        )
+        con.commit()
+
+
+def list_unredeemed_tier10(limit: int = 10000) -> list[dict]:
+    """Return all 10/10 accounts that have not yet redeemed an invite code."""
+    con = _conn()
+    cur = con.execute(
+        "SELECT * FROM registered "
+        "WHERE deleted_at IS NULL "
+        "AND status IN ('activated', 'registered_pending_redemption') "
+        "AND (length(coalesce(session_token, '')) > 0 OR length(coalesce(access_token, '')) > 0) "
+        "ORDER BY created_at DESC LIMIT ?",
+        (limit,),
+    )
+    out = []
+    for row in cur.fetchall():
+        d = dict(row)
+        d["external"] = False
+        out.append(d)
+    return out
+
+
+def _registered_where(filt: str, alias: str = "") -> str:
+    p = f"{alias}." if alias else ""
+    if filt == "trash":
+        return f"WHERE {p}deleted_at IS NOT NULL"
+    cond = f"{p}deleted_at IS NULL"
+    if filt == "live_10":
+        return f"WHERE {cond} AND {p}status IN ('redeemed', 'activated', 'registered_pending_redemption')"
+    if filt == "unactivated_7":
+        return f"WHERE {cond} AND {p}status IN ('registered_unactivated', 'registered_waitlist')"
     if filt == "redeemed":
-        return "WHERE status = 'redeemed'"
+        return f"WHERE {cond} AND {p}status = 'redeemed'"
     if filt == "has_own_code":
-        return "WHERE length(coalesce(own_code, '')) > 0"
+        return f"WHERE {cond} AND length(coalesce({p}own_code, '')) > 0"
     if filt == "activated":
-        return "WHERE status IN ('activated', 'registered_pending_redemption')"
+        return f"WHERE {cond} AND {p}status IN ('activated', 'registered_pending_redemption')"
     if filt == "waitlist":
-        return "WHERE status = 'registered_waitlist'"
+        return f"WHERE {cond} AND {p}status = 'registered_waitlist'"
     if filt == "unchecked":
-        return "WHERE (extra_json IS NULL OR extra_json NOT LIKE '%\"live_check\"%')"
+        return f"WHERE {cond} AND ({p}extra_json IS NULL OR {p}extra_json NOT LIKE '%\"live_check\"%')"
     if filt == "live":
-        return "WHERE extra_json LIKE '%\"status\": \"live\"%' OR extra_json LIKE '%\"status\":\"live\"%'"
+        return (
+            f"WHERE {cond} AND "
+            f"({p}extra_json LIKE '%\"status\": \"live\"%' OR {p}extra_json LIKE '%\"status\":\"live\"%')"
+        )
     if filt == "token_invalid":
         return (
-            "WHERE extra_json LIKE '%\"token_invalid\"%' "
-            "OR extra_json LIKE '%\"forbidden\"%'"
+            f"WHERE {cond} AND ("
+            f"{p}extra_json LIKE '%\"token_invalid\"%' "
+            f"OR {p}extra_json LIKE '%\"forbidden\"%')"
         )
-    return ""
+    return f"WHERE {cond}"
 
 
 def count_registered(filter_rt: str = "all") -> int:
@@ -802,45 +904,61 @@ def count_registered(filter_rt: str = "all") -> int:
 
 def registered_stats() -> dict:
     con = _conn()
-    total = con.execute("SELECT COUNT(*) FROM registered").fetchone()[0]
-    redeemed = con.execute("SELECT COUNT(*) FROM registered WHERE status='redeemed'").fetchone()[0]
+    active = "deleted_at IS NULL"
+    total = con.execute(f"SELECT COUNT(*) FROM registered WHERE {active}").fetchone()[0]
+    redeemed = con.execute(f"SELECT COUNT(*) FROM registered WHERE {active} AND status='redeemed'").fetchone()[0]
     activated = con.execute(
-        "SELECT COUNT(*) FROM registered WHERE status IN ('activated', 'registered_pending_redemption')"
+        f"SELECT COUNT(*) FROM registered WHERE {active} AND status IN ('activated', 'registered_pending_redemption')"
     ).fetchone()[0]
     waitlist = con.execute(
-        "SELECT COUNT(*) FROM registered WHERE status='registered_waitlist'"
+        f"SELECT COUNT(*) FROM registered WHERE {active} AND status='registered_waitlist'"
+    ).fetchone()[0]
+    unactivated_7 = con.execute(
+        f"SELECT COUNT(*) FROM registered WHERE {active} AND status IN ('registered_unactivated', 'registered_waitlist')"
+    ).fetchone()[0]
+    checked_live = con.execute(
+        f"SELECT COUNT(*) FROM registered WHERE {active} AND "
+        "(extra_json LIKE '%\"status\": \"live\"%' OR extra_json LIKE '%\"status\":\"live\"%')"
     ).fetchone()[0]
     own_codes = con.execute(
-        "SELECT COUNT(*) FROM registered WHERE length(coalesce(own_code, '')) > 0"
+        f"SELECT COUNT(*) FROM registered WHERE {active} AND length(coalesce(own_code, '')) > 0"
     ).fetchone()[0]
+    trash = con.execute("SELECT COUNT(*) FROM registered WHERE deleted_at IS NOT NULL").fetchone()[0]
     return {
         "total": total,
+        "live_10": redeemed + activated,
+        "unactivated_7": unactivated_7,
+        "checked_live": checked_live,
         "redeemed": redeemed,
         "activated": activated,
         "waitlist": waitlist,
         "own_codes": own_codes,
+        "trash": trash,
     }
 
 
 def list_registered(limit: int = 20, offset: int = 0, filter_rt: str = "all") -> list[dict]:
     con = _conn()
     where = _registered_where(filter_rt)
+    order = "deleted_at DESC, created_at DESC" if filter_rt == "trash" else "created_at DESC"
     cur = con.execute(
         f"SELECT email, account_id, status, stage, own_code, used_invite_code, ip, "
         f"device_id, length(access_token) AS at_len, length(session_token) AS st_len, "
-        f"extra_json, created_at FROM registered "
-        f"{where} ORDER BY created_at DESC LIMIT ? OFFSET ?",
+        f"extra_json, created_at, deleted_at FROM registered "
+        f"{where} ORDER BY {order} LIMIT ? OFFSET ?",
         (limit, offset),
     )
     rows = []
     for r in cur.fetchall():
         d = dict(r)
         live_check = None
+        invite_info = None
         persona = ""
         if d.get("extra_json"):
             try:
                 extra = json.loads(d["extra_json"])
                 live_check = extra.get("live_check")
+                invite_info = extra.get("invite_info")
                 ln = extra.get("last_name") or ""
                 fn = extra.get("first_name") or ""
                 if ln or fn:
@@ -848,18 +966,38 @@ def list_registered(limit: int = 20, offset: int = 0, filter_rt: str = "all") ->
             except Exception:
                 pass
         d["live_check"] = live_check
+        d["invite_info"] = invite_info
         d["persona"] = persona
         d.pop("extra_json", None)
         rows.append(d)
     return rows
 
 
-def list_registered_full(limit: int = 5000) -> list[dict]:
+def list_registered_emails(filter_rt: str = "all") -> dict:
+    """Return all matching emails (and tier-10 subset) for cross-page Select All."""
     con = _conn()
+    where = _registered_where(filter_rt)
+    order = "deleted_at DESC, created_at DESC" if filter_rt == "trash" else "created_at DESC"
+    cur = con.execute(f"SELECT email, status FROM registered {where} ORDER BY {order}")
+    emails: list[str] = []
+    tier10_emails: list[str] = []
+    tier10_statuses = {"redeemed", "activated", "registered_pending_redemption"}
+    for row in cur.fetchall():
+        em = row["email"]
+        emails.append(em)
+        if row["status"] in tier10_statuses:
+            tier10_emails.append(em)
+    return {"emails": emails, "tier10_emails": tier10_emails}
+
+
+def list_registered_full(limit: int = 5000, filter_rt: str = "all") -> list[dict]:
+    con = _conn()
+    where_r = _registered_where(filter_rt, alias="r")
     cur = con.execute(
-        "SELECT r.*, a.relay_url AS relay_url "
+        "SELECT r.*, a.relay_url AS relay_url, "
+        "CASE WHEN length(coalesce(r.password,''))>0 THEN r.password ELSE coalesce(a.password,'') END AS password "
         "FROM registered r LEFT JOIN outlook_accounts a ON a.email = r.email "
-        "ORDER BY r.created_at DESC LIMIT ?",
+        f"{where_r} ORDER BY r.created_at DESC LIMIT ?",
         (limit,),
     )
     out = []
@@ -889,7 +1027,8 @@ def list_registered_by_emails(emails: list[str]) -> list[dict]:
         part = cleaned[i:i + CHUNK]
         placeholders = ",".join("?" * len(part))
         cur = con.execute(
-            f"SELECT r.*, a.relay_url AS relay_url "
+            f"SELECT r.*, a.relay_url AS relay_url, "
+            f"CASE WHEN length(coalesce(r.password,''))>0 THEN r.password ELSE coalesce(a.password,'') END AS password "
             f"FROM registered r LEFT JOIN outlook_accounts a ON a.email = r.email "
             f"WHERE r.email IN ({placeholders})",
             part,
@@ -933,6 +1072,94 @@ def get_registered(email: str) -> Optional[dict]:
     return out
 
 
+def trash_registered(email: str) -> bool:
+    with _lock:
+        con = _conn()
+        rc = con.execute(
+            "UPDATE registered SET deleted_at=? WHERE email=? AND deleted_at IS NULL",
+            (time.time(), email.lower()),
+        )
+        con.commit()
+        return rc.rowcount > 0
+
+
+def trash_registered_by_emails(emails: list[str]) -> int:
+    cleaned = [e.strip().lower() for e in (emails or []) if e and e.strip()]
+    if not cleaned:
+        return 0
+    now = time.time()
+    total = 0
+    with _lock:
+        con = _conn()
+        for i in range(0, len(cleaned), 500):
+            part = cleaned[i:i + 500]
+            placeholders = ",".join("?" * len(part))
+            rc = con.execute(
+                f"UPDATE registered SET deleted_at=? WHERE email IN ({placeholders}) AND deleted_at IS NULL",
+                [now, *part],
+            )
+            total += rc.rowcount
+        con.commit()
+        return total
+
+
+def trash_registered_by_filter(filter_rt: str = "all") -> int:
+    if filter_rt == "trash":
+        return 0
+    where = _registered_where(filter_rt)
+    with _lock:
+        con = _conn()
+        rc = con.execute(f"UPDATE registered SET deleted_at=? {where}", (time.time(),))
+        con.commit()
+        return rc.rowcount
+
+
+def restore_registered(email: str) -> bool:
+    with _lock:
+        con = _conn()
+        rc = con.execute(
+            "UPDATE registered SET deleted_at=NULL WHERE email=? AND deleted_at IS NOT NULL",
+            (email.lower(),),
+        )
+        con.commit()
+        return rc.rowcount > 0
+
+
+def restore_registered_by_emails(emails: list[str]) -> int:
+    cleaned = [e.strip().lower() for e in (emails or []) if e and e.strip()]
+    if not cleaned:
+        return 0
+    total = 0
+    with _lock:
+        con = _conn()
+        for i in range(0, len(cleaned), 500):
+            part = cleaned[i:i + 500]
+            placeholders = ",".join("?" * len(part))
+            rc = con.execute(
+                f"UPDATE registered SET deleted_at=NULL WHERE email IN ({placeholders}) AND deleted_at IS NOT NULL",
+                part,
+            )
+            total += rc.rowcount
+        con.commit()
+        return total
+
+
+def restore_all_registered() -> int:
+    with _lock:
+        con = _conn()
+        rc = con.execute("UPDATE registered SET deleted_at=NULL WHERE deleted_at IS NOT NULL")
+        con.commit()
+        return rc.rowcount
+
+
+def empty_trash() -> int:
+    with _lock:
+        con = _conn()
+        rc = con.execute("DELETE FROM registered WHERE deleted_at IS NOT NULL")
+        con.commit()
+        return rc.rowcount
+
+
 def delete_registered(email: str) -> bool:
     with _lock:
         con = _conn()
@@ -945,15 +1172,19 @@ def delete_registered_by_emails(emails: list[str]) -> int:
     cleaned = [e.strip().lower() for e in (emails or []) if e and e.strip()]
     if not cleaned:
         return 0
+    total = 0
     with _lock:
         con = _conn()
-        placeholders = ",".join("?" * len(cleaned))
-        rc = con.execute(
-            f"DELETE FROM registered WHERE email IN ({placeholders})",
-            cleaned,
-        )
+        for i in range(0, len(cleaned), 500):
+            part = cleaned[i:i + 500]
+            placeholders = ",".join("?" * len(part))
+            rc = con.execute(
+                f"DELETE FROM registered WHERE email IN ({placeholders})",
+                part,
+            )
+            total += rc.rowcount
         con.commit()
-        return rc.rowcount
+        return total
 
 
 def delete_all_registered() -> int:

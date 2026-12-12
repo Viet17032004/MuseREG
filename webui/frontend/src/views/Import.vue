@@ -49,17 +49,17 @@ async function doSyncLocal() {
   try {
     const r = await syncLocalIcloud(syncLimit.value || 0)
     if (!r.found) {
-      result.value = '本地 iCloud 数据库中没有状态为 unused 的新邮箱'
+      result.value = 'Không có email mới ở trạng thái unused trong CSDL iCloud cục bộ'
       ElMessage.info(result.value)
     } else {
-      result.value = `从本地 4173 发现 ${r.found} 个邮箱：新增 ${r.inserted}，更新 ${r.updated}，跳过 ${r.skipped}`
-      ElMessage.success(`同步完成，新增 ${r.inserted} 个可用邮箱`)
+      result.value = `Tìm thấy ${r.found} email từ 4173 cục bộ: thêm mới ${r.inserted}, cập nhật ${r.updated}, bỏ qua ${r.skipped}`
+      ElMessage.success(`Đồng bộ xong, thêm mới ${r.inserted} email khả dụng`)
     }
     statsStore.refresh()
     runtime.bumpData()
   } catch (e) {
     ElMessage.error(e.message)
-    result.value = '同步失败: ' + e.message
+    result.value = 'Đồng bộ thất bại: ' + e.message
   } finally {
     syncingLocal.value = false
   }
@@ -67,11 +67,11 @@ async function doSyncLocal() {
 
 async function doImport() {
   if (!text.value.trim()) {
-    ElMessage.warning('请输入要导入的邮箱行')
+    ElMessage.warning('Vui lòng nhập danh sách email cần thêm')
     return
   }
   if (!kind.value) {
-    ElMessage.warning('请先选择邮箱来源')
+    ElMessage.warning('Vui lòng chọn nguồn email trước')
     return
   }
   loading.value = true
@@ -79,18 +79,18 @@ async function doImport() {
   errors.value = []
   try {
     const r = await importAccounts(text.value.trim(), kind.value)
-    result.value = `解析 ${r.parsed} 行，新增 ${r.inserted}，更新 ${r.updated}，跳过 ${r.skipped}`
-    ElMessage.success('导入完成')
+    result.value = `Đã xử lý ${r.parsed} dòng, thêm mới ${r.inserted}, cập nhật ${r.updated}, bỏ qua ${r.skipped}`
+    ElMessage.success('Nhập dữ liệu hoàn tất')
     text.value = ''
     statsStore.refresh()
     runtime.bumpData()
   } catch (e) {
     if (e.status === 422 && e.data?.errors?.length) {
       errors.value = e.data.errors
-      result.value = `有 ${e.data.errors.length} 行格式不合法，整批未写入`
-      ElMessage.error('导入被拒绝，请按下方提示修正')
+      result.value = `Có ${e.data.errors.length} dòng sai định dạng, toàn bộ lô chưa được ghi`
+      ElMessage.error('Nhập bị từ chối, vui lòng sửa theo hướng dẫn bên dưới')
     } else {
-      result.value = '导入失败: ' + e.message
+      result.value = 'Nhập thất bại: ' + e.message
       ElMessage.error(e.message)
     }
   } finally {
@@ -103,28 +103,28 @@ async function doImport() {
   <div class="page">
     <el-card shadow="never" style="margin-bottom: 16px">
       <template #header>
-        <span class="section-title" style="margin: 0">一键从本地 iCloud 服务 (4173) 同步</span>
+        <span class="section-title" style="margin: 0">Đồng bộ nhanh từ dịch vụ iCloud cục bộ (4173)</span>
       </template>
       <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap">
-        <span class="hint">数量上限（0=全部 unused）：</span>
+        <span class="hint">Giới hạn số lượng (0 = toàn bộ unused):</span>
         <el-input-number v-model="syncLimit" :min="0" :max="10000" size="small" />
         <el-button type="success" :loading="syncingLocal" @click="doSyncLocal">
-          <el-icon><Refresh /></el-icon>一键同步本地 iCloud 隐藏邮箱
+          <el-icon><Refresh /></el-icon>Đồng bộ nhanh Email ẩn iCloud cục bộ
         </el-button>
         <span class="hint">
-          自动读取本地 <code>../icloud/data/workbench.db</code> 并生成 <code>4173</code> 取件密钥写入本系统号池
+          Tự động đọc <code>../icloud/data/workbench.db</code> và tạo khóa lấy mã <code>4173</code> ghi vào kho hệ thống
         </span>
       </div>
     </el-card>
 
     <el-card shadow="never">
       <template #header>
-        <span class="section-title" style="margin: 0">手动批量粘贴导入</span>
+        <span class="section-title" style="margin: 0">Dán thủ công để nhập hàng loạt</span>
       </template>
 
       <el-form label-position="top" style="margin-bottom: 4px">
-        <el-form-item label="邮箱来源">
-          <el-select v-model="kind" style="width: 280px" placeholder="请选择">
+        <el-form-item label="Nguồn Email">
+          <el-select v-model="kind" style="width: 280px" placeholder="Vui lòng chọn">
             <el-option
               v-for="p in providers"
               :key="p.kind"
@@ -133,13 +133,13 @@ async function doImport() {
             />
           </el-select>
           <span class="hint" style="margin-left: 12px">
-            支持 <code>email----OTP源URL</code>（兼容 <code>muse-protocol</code> 的 <code>otp-urls.txt</code> 与第三方 iCloud 中转链接）
+            Hỗ trợ <code>email----URL nguồn OTP</code> (tương thích <code>otp-urls.txt</code> của <code>muse-protocol</code> và link trung gian iCloud bên thứ ba)
           </span>
         </el-form-item>
       </el-form>
 
       <p class="hint" v-if="current">
-        每行一个，{{ current.line_segments }} 段（用 <code>----</code> 分隔）：
+        Mỗi dòng một tài khoản, gồm {{ current.line_segments }} phần (ngăn cách bằng <code>|</code> hoặc <code>----</code>):
         <code>{{ current.import_hint || '' }}</code>
       </p>
 
@@ -152,8 +152,8 @@ async function doImport() {
       />
 
       <div style="margin-top: 12px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap">
-        <el-button type="primary" :loading="loading" @click="doImport">批量导入</el-button>
-        <span class="hint" v-if="lineCount">待导入 {{ lineCount }} 行</span>
+        <el-button type="primary" :loading="loading" @click="doImport">Nhập hàng loạt</el-button>
+        <span class="hint" v-if="lineCount">Chờ nhập {{ lineCount }} dòng</span>
         <span class="hint">{{ result }}</span>
       </div>
 
@@ -163,12 +163,12 @@ async function doImport() {
         :closable="true"
         show-icon
         style="margin-top: 12px"
-        title="以下行格式不合法，整批已拒绝（号池未被修改）"
+        title="Các dòng dưới đây sai định dạng, toàn bộ lô đã bị từ chối (kho chưa bị thay đổi)"
         @close="errors = []"
       >
         <ul class="err-list">
           <li v-for="e in errors" :key="e.line">
-            <b>第 {{ e.line }} 行</b>：{{ e.error }}
+            <b>Dòng {{ e.line }}</b>: {{ e.error }}
           </li>
         </ul>
       </el-alert>

@@ -1,11 +1,13 @@
 <script setup>
-import { computed, onActivated, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  listRegistered, getRegistered, deleteRegistered,
-  bulkDeleteRegistered, bulkDeleteAccounts, checkLive,
-  redeemRegistered, listExportFormats, exportRegistered,
+  listRegistered, listRegisteredEmails, getRegistered, deleteRegistered,
+  bulkDeleteRegistered, restoreRegistered, emptyRegisteredTrash,
+  bulkDeleteAccounts, checkLive, redeemRegistered, listExportFormats,
+  exportRegistered, crossInviteStart,
 } from '@/api/register'
 import { copyText, fmtTime } from '@/api/request'
 import { useFormStore, proxyText } from '@/stores/form'
@@ -14,6 +16,7 @@ import { useStatsStore } from '@/stores/stats'
 import { useRuntimeStore } from '@/stores/runtime'
 import StatusDot from '@/components/StatusDot.vue'
 
+const router = useRouter()
 const { form } = storeToRefs(useFormStore())
 const { list: proxyList } = storeToRefs(useProxyStore())
 const statsStore = useStatsStore()
@@ -21,23 +24,150 @@ const { invites } = storeToRefs(statsStore)
 const runtime = useRuntimeStore()
 const { dataVersion } = storeToRefs(runtime)
 
-const PAGE_SIZE = 20
+const pageSize = ref(20)
+const tableRef = ref(null)
 const rows = ref([])
 const total = ref(0)
-const summary = ref({ total: 0, redeemed: 0, activated: 0, waitlist: 0, own_codes: 0 })
+const summary = ref({
+  total: 0, live_10: 0, unactivated_7: 0, checked_live: 0,
+  redeemed: 0, activated: 0, waitlist: 0, own_codes: 0, trash: 0,
+})
 const page = ref(1)
 const filter = ref('all')
-const selected = ref([])
+const selectedEmails = ref([])
+const selectedTier10Set = ref(new Set())
+const selectingAll = ref(false)
 const loading = ref(false)
 const checking = ref(false)
 const checkResult = ref('')
+let syncingSelection = false
+
+const isTrash = computed(() => filter.value === 'trash')
+const selectedCount = computed(() => selectedEmails.value.length)
+const selectedSet = computed(() => new Set(selectedEmails.value))
+const selectedTier10Emails = computed(() =>
+  selectedEmails.value.filter((em) => selectedTier10Set.value.has(em)),
+)
+const isAllPageSelected = computed(() =>
+  rows.value.length > 0 && rows.value.every((r) => selectedSet.value.has(r.email)),
+)
+const isAllFilterSelected = computed(() =>
+  total.value > 0 && selectedEmails.value.length >= total.value,
+)
+
+function isTier10(row) {
+  return ['redeemed', 'activated', 'registered_pending_redemption'].includes(row?.status)
+}
+
+function clearSelectionState() {
+  selectedEmails.value = []
+  selectedTier10Set.value = new Set()
+  syncingSelection = true
+  try {
+    tableRef.value?.clearSelection()
+  } finally {
+    syncingSelection = false
+  }
+}
+
+async function syncTableSelectionFromState() {
+  await nextTick()
+  if (!tableRef.value) return
+  syncingSelection = true
+  try {
+    const curSet = selectedSet.value
+    for (const row of rows.value) {
+      tableRef.value.toggleRowSelection(row, curSet.has(row.email))
+    }
+  } finally {
+    syncingSelection = false
+  }
+}
+
+function onTableSelectionChange(val) {
+  if (syncingSelection) return
+  const pageEmails = new Set(rows.value.map((r) => r.email))
+  const kept = selectedEmails.value.filter((em) => !pageEmails.has(em))
+  const nextTier10 = new Set(selectedTier10Set.value)
+  for (const r of rows.value) nextTier10.delete(r.email)
+  for (const r of val) {
+    kept.push(r.email)
+    if (isTier10(r)) nextTier10.add(r.email)
+  }
+  selectedEmails.value = kept
+  selectedTier10Set.value = nextTier10
+}
+
+async function selectAllMatching() {
+  if (!total.value) return
+  selectingAll.value = true
+  try {
+    const r = await listRegisteredEmails(filter.value)
+    selectedEmails.value = r.emails || []
+    selectedTier10Set.value = new Set(r.tier10_emails || [])
+    await syncTableSelectionFromState()
+  } catch (e) {
+    ElMessage.error('Chọn tất cả thất bại: ' + e.message)
+  } finally {
+    selectingAll.value = false
+  }
+}
+
+function setFilter(f) {
+  if (filter.value !== f) {
+    clearSelectionState()
+  }
+  filter.value = f
+  load(true)
+}
+
+function sendToBuff() {
+  const picked = selectedTier10Emails.value
+  if (picked.length) {
+    router.push({ path: '/cross-invite', query: { emails: picked.join(',') } })
+  } else {
+    router.push('/cross-invite')
+  }
+}
+
+async function buffAll2B() {
+  if (!summary.value.activated) {
+    ElMessage.warning('Hiện không có nick 10/10 chưa đổi mã nào trong Kho Muse')
+    return
+  }
+  try {
+    await crossInviteStart({
+      mode: 'ring',
+      include_all_unredeemed: true,
+      proxy: proxyText(form.value),
+      impersonate: form.value.impersonate || 'chrome142',
+      lang: form.value.autoLang || form.value.lang || 'en-US',
+      delay_seconds: 0.5,
+      concurrency: 8,
+      auto_pool_own_code: true,
+      save_external: true,
+      nordvpn_rotate: !proxyList.value.length && !!form.value.autoNordRotate,
+      nordvpn_countries: Array.isArray(form.value.autoNordCountries) && form.value.autoNordCountries.length
+        ? form.value.autoNordCountries.join(',')
+        : 'TW,HK,NZ',
+      max_per_ip: 40,
+    })
+    ElMessage.success(`Đã bật buff chéo ${summary.value.activated} nick → 2B/nick`)
+  } catch (e) {
+    if (!String(e.message || '').includes('Đang có phiên')) {
+      ElMessage.error(e.message)
+      return
+    }
+  }
+  router.push('/cross-invite')
+}
 
 const REG_STATUS = {
-  redeemed: { type: 'success', text: '已兑换' },
-  activated: { type: 'primary', text: '已激活' },
-  registered_pending_redemption: { type: 'warning', text: '待兑码' },
-  registered_waitlist: { type: 'danger', text: '地区受限' },
-  registered_unactivated: { type: 'info', text: '未引导' },
+  redeemed: { type: 'success', text: 'Đã đổi mã' },
+  activated: { type: 'primary', text: 'Đã kích hoạt' },
+  registered_pending_redemption: { type: 'warning', text: 'Chờ đổi mã' },
+  registered_waitlist: { type: 'danger', text: 'Giới hạn vùng' },
+  registered_unactivated: { type: 'info', text: 'Chưa kích hoạt' },
 }
 
 const LIVE_TYPE = {
@@ -54,28 +184,29 @@ async function load(resetPage) {
   loading.value = true
   try {
     const r = await listRegistered({
-      limit: PAGE_SIZE,
-      offset: (page.value - 1) * PAGE_SIZE,
+      limit: pageSize.value,
+      offset: (page.value - 1) * pageSize.value,
       filter: filter.value,
     })
     rows.value = r.items || []
     total.value = r.total || 0
     if (r.summary) summary.value = r.summary
+    await syncTableSelectionFromState()
   } catch (e) { ElMessage.error(e.message) }
   finally { loading.value = false }
 }
 
 function collectEmails(mode) {
-  if (mode === 'selected') return selected.value.map((r) => r.email)
+  if (mode === 'selected') return [...selectedEmails.value]
   if (mode === 'unchecked') return rows.value.filter((r) => !liveOf(r)).map((r) => r.email)
   return rows.value.map((r) => r.email)
 }
 
 async function doCheck(mode) {
   const emails = collectEmails(mode)
-  if (!emails.length) { ElMessage.info('当前没有需要测活的账号'); return }
+  if (!emails.length) { ElMessage.info('Hiện không có tài khoản nào cần kiểm tra'); return }
   checking.value = true
-  checkResult.value = `测活中... (${emails.length} 个)`
+  checkResult.value = `Đang kiểm tra... (${emails.length} TK)`
   try {
     const { results, pooled_new } = await checkLive({
       emails,
@@ -95,14 +226,14 @@ async function doCheck(mode) {
       else if (info.status === 'token_invalid') invalid++
       else err++
     }
-    const parts = [`完成: ${live} 活号(200), ${forbidden} 无权限(403), ${invalid} 失效(401)`]
-    if (err) parts.push(`${err} 网络异常`)
-    if (pooled_new) parts.push(`新回流邀请码 ${pooled_new} 枚`)
+    const parts = [`Hoàn tất: ${live} sống (200), ${forbidden} không quyền (403), ${invalid} hết hạn (401)`]
+    if (err) parts.push(`${err} lỗi mạng`)
+    if (pooled_new) parts.push(`Thu hồi thêm ${pooled_new} mã mời`)
     checkResult.value = parts.join(' · ')
     statsStore.refresh()
   } catch (e) {
     checkResult.value = ''
-    ElMessage.error('测活失败: ' + e.message)
+    ElMessage.error('Kiểm tra thất bại: ' + e.message)
   } finally { checking.value = false }
 }
 
@@ -121,7 +252,7 @@ function openRedeemOne(row) {
 }
 
 function openRedeemSelected() {
-  const emails = selected.value.map((r) => r.email)
+  const emails = [...selectedEmails.value]
   if (!emails.length) return
   redeemEmails.value = emails
   redeemMode.value = invites.value.remaining_uses > 0 ? 'pool' : 'single'
@@ -130,7 +261,7 @@ function openRedeemSelected() {
 
 async function submitRedeem() {
   if (redeemMode.value === 'single' && !redeemCode.value.trim()) {
-    ElMessage.warning('请输入要兑换的邀请码')
+    ElMessage.warning('Vui lòng nhập mã mời cần đổi')
     return
   }
   redeemSaving.value = true
@@ -143,14 +274,14 @@ async function submitRedeem() {
       auto_pool_own_code: redeemAutoPool.value,
     })
     ElMessage.success(
-      `兑换成功 ${r.redeemed} 个，失败 ${r.failed} 个` +
-      (r.harvested_codes?.length ? `，产出新邀请码 ${r.harvested_codes.length} 枚` : ''),
+      `Đổi thành công ${r.redeemed} TK, thất bại ${r.failed} TK` +
+      (r.harvested_codes?.length ? `, thu được ${r.harvested_codes.length} mã mời mới` : ''),
     )
     redeemVisible.value = false
     statsStore.refresh()
     await load(false)
   } catch (e) {
-    ElMessage.error('补兑失败: ' + e.message)
+    ElMessage.error('Đổi mã bù thất bại: ' + e.message)
   } finally {
     redeemSaving.value = false
   }
@@ -158,8 +289,8 @@ async function submitRedeem() {
 
 async function confirm(msg) {
   try {
-    await ElMessageBox.confirm(msg, '确认', {
-      type: 'warning', confirmButtonText: '确定', cancelButtonText: '取消',
+    await ElMessageBox.confirm(msg, 'Xác nhận', {
+      type: 'warning', confirmButtonText: 'Xác nhận', cancelButtonText: 'Hủy',
       customClass: 'confirm-multiline',
     })
     return true
@@ -167,23 +298,95 @@ async function confirm(msg) {
 }
 
 async function deleteOne(email) {
-  if (!(await confirm(`删除 ${email} 的注册结果？`))) return
-  try { await deleteRegistered(email); ElMessage.success('已删除'); statsStore.refresh(); load() }
-  catch (e) { ElMessage.error(e.message) }
+  const permanent = isTrash.value
+  const msg = permanent
+    ? `Xóa VĨNH VIỄN tài khoản ${email} khỏi hệ thống? Thao tác này không thể hoàn tác!`
+    : `Chuyển ${email} vào Thùng rác? (Có thể khôi phục lại sau)`
+  if (!(await confirm(msg))) return
+  try {
+    await deleteRegistered(email, permanent)
+    ElMessage.success(permanent ? 'Đã xóa vĩnh viễn' : 'Đã chuyển vào Thùng rác')
+    const set = new Set(selectedEmails.value)
+    if (set.delete(email)) selectedEmails.value = [...set]
+    statsStore.refresh()
+    load()
+  } catch (e) { ElMessage.error(e.message) }
 }
 
 async function deleteSelected() {
-  const emails = selected.value.map((r) => r.email)
+  const emails = [...selectedEmails.value]
   if (!emails.length) return
-  if (!(await confirm(`确定删除选中的 ${emails.length} 条记录？(不可恢复)`))) return
-  try { const r = await bulkDeleteRegistered({ emails }); ElMessage.success(`已删除 ${r.deleted} 条`); statsStore.refresh(); load() }
-  catch (e) { ElMessage.error(e.message) }
+  const permanent = isTrash.value
+  const msg = permanent
+    ? `Xác nhận xóa VĨNH VIỄN ${emails.length} tài khoản đã chọn? Không thể hoàn tác!`
+    : `Chuyển ${emails.length} tài khoản đã chọn vào Thùng rác? (Bạn có thể khôi phục trong tab Thùng rác)`
+  if (!(await confirm(msg))) return
+  try {
+    const r = await bulkDeleteRegistered({ emails, permanent })
+    ElMessage.success(
+      permanent ? `Đã xóa vĩnh viễn ${r.deleted} tài khoản` : `Đã chuyển ${r.deleted} tài khoản vào Thùng rác`,
+    )
+    clearSelectionState()
+    statsStore.refresh()
+    load()
+  } catch (e) { ElMessage.error(e.message) }
 }
 
 async function deleteAll() {
-  if (!(await confirm('确定清空注册结果表里的全部凭证？此操作不可恢复！'))) return
-  try { const r = await bulkDeleteRegistered({ all: true }); ElMessage.success(`已清空 ${r.deleted} 条`); statsStore.refresh(); load(true) }
-  catch (e) { ElMessage.error(e.message) }
+  if (isTrash.value) {
+    if (!(await confirm(`Dọn sạch toàn bộ ${summary.value.trash || total.value} tài khoản trong Thùng rác? Thao tác này không thể khôi phục!`))) return
+    try {
+      const r = await emptyRegisteredTrash()
+      ElMessage.success(`Đã dọn sạch ${r.deleted} tài khoản khỏi Thùng rác`)
+      clearSelectionState()
+      statsStore.refresh()
+      load(true)
+    } catch (e) { ElMessage.error(e.message) }
+    return
+  }
+  const label = filter.value === 'all' ? 'toàn bộ Kho Muse' : `toàn bộ ${total.value} tài khoản trong bộ lọc hiện tại`
+  if (!(await confirm(`Chuyển ${label} vào Thùng rác? (Bạn vẫn có thể khôi phục lại trong Thùng rác)`))) return
+  try {
+    const r = await bulkDeleteRegistered({ all: true, filter: filter.value, permanent: false })
+    ElMessage.success(`Đã chuyển ${r.deleted} tài khoản vào Thùng rác`)
+    clearSelectionState()
+    statsStore.refresh()
+    load(true)
+  } catch (e) { ElMessage.error(e.message) }
+}
+
+async function restoreOne(email) {
+  try {
+    await restoreRegistered({ emails: [email] })
+    ElMessage.success(`Đã khôi phục ${email} về Kho Muse`)
+    const set = new Set(selectedEmails.value)
+    if (set.delete(email)) selectedEmails.value = [...set]
+    statsStore.refresh()
+    load()
+  } catch (e) { ElMessage.error(e.message) }
+}
+
+async function restoreSelected() {
+  const emails = [...selectedEmails.value]
+  if (!emails.length) return
+  try {
+    const r = await restoreRegistered({ emails })
+    ElMessage.success(`Đã khôi phục ${r.restored} tài khoản về Kho Muse`)
+    clearSelectionState()
+    statsStore.refresh()
+    load()
+  } catch (e) { ElMessage.error(e.message) }
+}
+
+async function restoreAllTrash() {
+  if (!(await confirm(`Khôi phục tất cả ${summary.value.trash || total.value} tài khoản trong Thùng rác về Kho Muse?`))) return
+  try {
+    const r = await restoreRegistered({ all: true })
+    ElMessage.success(`Đã khôi phục ${r.restored} tài khoản về Kho Muse`)
+    clearSelectionState()
+    statsStore.refresh()
+    load(true)
+  } catch (e) { ElMessage.error(e.message) }
 }
 
 // ──────────── 批量导出 ────────────
@@ -198,7 +401,7 @@ const exportedEmails = ref([])
 const deletingExported = ref(false)
 
 const exportBtnText = computed(() =>
-  selected.value.length ? `导出选中 (${selected.value.length})` : '导出全部',
+  selectedCount.value ? `Xuất đã chọn (${selectedCount.value})` : `Xuất bộ lọc (${total.value})`,
 )
 
 async function loadExportFormats() {
@@ -206,19 +409,21 @@ async function loadExportFormats() {
   try {
     const { formats } = await listExportFormats()
     exportFormats.value = formats || []
-  } catch (e) { ElMessage.error('加载导出格式失败: ' + e.message) }
+  } catch (e) { ElMessage.error('Tải định dạng xuất thất bại: ' + e.message) }
 }
 
 async function doExport(fmt) {
-  const emails = selected.value.map((r) => r.email)
-  const payload = emails.length ? { format: fmt.id, emails } : { format: fmt.id, all: true }
+  const emails = [...selectedEmails.value]
+  const payload = emails.length
+    ? { format: fmt.id, emails }
+    : { format: fmt.id, all: true, filter: filter.value }
   exporting.value = true
   try {
     const r = await exportRegistered(payload)
     exportedEmails.value = (r.emails || []).filter(Boolean)
     if (r.mode === 'download') {
       saveBlob(b64ToBytes(r.b64), r.filename, r.mime)
-      ElMessage.success(`已下载 ${r.filename}（${r.count} 个账号）`)
+      ElMessage.success(`Đã tải xuống ${r.filename} (${r.count} tài khoản)`)
       return
     }
     exportText.value = r.text || ''
@@ -226,7 +431,7 @@ async function doExport(fmt) {
     exportFilename.value = r.filename || 'export.txt'
     exportLabel.value = r.label || fmt.label
     exportVisible.value = true
-  } catch (e) { ElMessage.error('导出失败: ' + e.message) }
+  } catch (e) { ElMessage.error('Xuất dữ liệu thất bại: ' + e.message) }
   finally { exporting.value = false }
 }
 
@@ -258,25 +463,25 @@ async function downloadAndDelete() {
   const emails = exportedEmails.value
   if (!emails.length) return
   const ok = await confirm(
-    `已下载 ${exportFilename.value}。\n\n确定同时从「注册结果」与「邮箱列表」删除这 ${emails.length} 个账号吗？（不可恢复）`,
+    `Đã tải xuống ${exportFilename.value}.\n\nBạn có muốn chuyển ${emails.length} tài khoản này vào Thùng rác (và xóa khỏi «Danh sách Email» đầu vào) không?`,
   )
   if (!ok) return
   deletingExported.value = true
   try {
-    const r1 = await bulkDeleteRegistered({ emails })
+    const r1 = await bulkDeleteRegistered({ emails, permanent: false })
     let poolDeleted = 0
     try {
       const r2 = await bulkDeleteAccounts({ emails })
       poolDeleted = r2.deleted || 0
     } catch (_) {}
-    ElMessage.success(`已删除：注册结果 ${r1.deleted} 条 / 邮箱列表 ${poolDeleted} 条`)
+    ElMessage.success(`Đã chuyển vào Thùng rác: ${r1.deleted} / Danh sách Email đã xóa: ${poolDeleted}`)
     exportVisible.value = false
     exportedEmails.value = []
-    selected.value = []
+    clearSelectionState()
     statsStore.refresh()
     load(true)
     runtime.bumpData()
-  } catch (e) { ElMessage.error('删除失败: ' + e.message) }
+  } catch (e) { ElMessage.error('Xóa thất bại: ' + e.message) }
   finally { deletingExported.value = false }
 }
 
@@ -300,16 +505,16 @@ async function viewCred(email) {
     credData.value = data
     credEmail.value = email
     credVisible.value = true
-  } catch (e) { ElMessage.error('加载凭证失败: ' + e.message) }
+  } catch (e) { ElMessage.error('Tải thông tin thất bại: ' + e.message) }
 }
 
 async function copyCell(email, field) {
   try {
     const { data } = await getRegistered(email)
     const val = data[field] || ''
-    if (!val) { ElMessage.warning(`${field} 为空`); return }
+    if (!val) { ElMessage.warning(`${field} đang trống`); return }
     await copyText(val)
-  } catch (e) { ElMessage.error('加载凭证失败: ' + e.message) }
+  } catch (e) { ElMessage.error('Tải thông tin thất bại: ' + e.message) }
 }
 
 function copyAllJson() {
@@ -317,6 +522,7 @@ function copyAllJson() {
 }
 
 watch(page, () => load())
+watch(pageSize, () => load(true))
 watch(dataVersion, () => load())
 onActivated(() => load())
 </script>
@@ -326,99 +532,237 @@ onActivated(() => load())
     <el-card shadow="never">
       <template #header>
         <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px">
-          <span class="section-title" style="margin: 0">Muse 注册结果</span>
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+            <span class="section-title" style="margin: 0">Kho Muse · Thống kê Nick 10/10 &amp; 7/10</span>
+            <el-button-group size="small">
+              <el-button :type="!isTrash ? 'primary' : 'default'" @click="setFilter('all')">
+                Kho đang dùng ({{ summary.total || 0 }})
+              </el-button>
+              <el-button :type="isTrash ? 'danger' : 'default'" @click="setFilter('trash')">
+                <el-icon><Delete /></el-icon>Thùng rác ({{ summary.trash || 0 }})
+              </el-button>
+            </el-button-group>
+          </div>
           <el-space wrap>
-            <el-tag size="small" type="success" effect="plain">已兑换 {{ summary.redeemed }}</el-tag>
-            <el-tag size="small" type="primary" effect="plain">已激活 {{ summary.activated }}</el-tag>
-            <el-tag size="small" type="warning" effect="plain">地区受限 {{ summary.waitlist }}</el-tag>
-            <el-tag size="small" type="info" effect="plain">自有码 {{ summary.own_codes }}</el-tag>
+            <el-tag size="small" type="success" effect="plain">Đã đổi mã {{ summary.redeemed }}</el-tag>
+            <el-tag size="small" type="primary" effect="plain">Chưa đổi mã (10/10) {{ summary.activated }}</el-tag>
+            <el-tag size="small" type="warning" effect="plain">Nick 7/10 {{ summary.unactivated_7 }}</el-tag>
+            <el-tag size="small" type="info" effect="plain">Mã riêng {{ summary.own_codes }}</el-tag>
           </el-space>
         </div>
       </template>
 
-      <el-space wrap style="margin-bottom: 12px">
-        <el-button @click="load(false)"><el-icon><Refresh /></el-icon>刷新</el-button>
-        <el-select v-model="filter" style="width: 150px" @change="load(true)">
-          <el-option label="全部账号" value="all" />
-          <el-option label="已兑换全权" value="redeemed" />
-          <el-option label="有自有邀请码" value="has_own_code" />
-          <el-option label="已激活(未兑码)" value="activated" />
-          <el-option label="地区受限(waitlist)" value="waitlist" />
-          <el-option label="未测活" value="unchecked" />
-          <el-option label="测活正常(200)" value="live" />
-          <el-option label="无权限/失效" value="token_invalid" />
+      <el-row :gutter="12" style="margin-bottom: 14px">
+        <el-col :xs="12" :sm="6">
+          <el-card shadow="hover" style="cursor: pointer" @click="setFilter('all')">
+            <div class="hint">Tổng Kho Muse</div>
+            <div style="font-size: 22px; font-weight: 700">{{ summary.total || 0 }}</div>
+          </el-card>
+        </el-col>
+        <el-col :xs="12" :sm="6">
+          <el-card shadow="hover" style="cursor: pointer" @click="setFilter('live_10')">
+            <div class="hint">Nick 10/10 (Sẵn sàng)</div>
+            <div style="font-size: 22px; font-weight: 700; color: var(--el-color-success)">
+              {{ summary.live_10 || 0 }}
+            </div>
+            <div class="hint" style="font-size: 11px">
+              {{ summary.activated || 0 }} chưa đổi mã · {{ summary.redeemed || 0 }} đã đổi
+            </div>
+          </el-card>
+        </el-col>
+        <el-col :xs="12" :sm="6">
+          <el-card shadow="hover" style="cursor: pointer" @click="setFilter('unactivated_7')">
+            <div class="hint">Nick 7/10 (Xác minh / Waitlist)</div>
+            <div style="font-size: 22px; font-weight: 700; color: var(--el-color-warning)">
+              {{ summary.unactivated_7 || 0 }}
+            </div>
+            <div class="hint" style="font-size: 11px">Trong đó {{ summary.waitlist || 0 }} waitlist</div>
+          </el-card>
+        </el-col>
+        <el-col :xs="12" :sm="6">
+          <el-card shadow="hover" style="cursor: pointer" @click="setFilter('live')">
+            <div class="hint">Đã đo sống (200) / Mã riêng</div>
+            <div style="font-size: 22px; font-weight: 700; color: var(--el-color-primary)">
+              {{ summary.checked_live || 0 }}
+              <span style="font-size: 14px; font-weight: 500; color: var(--el-text-color-secondary)">
+                / {{ summary.own_codes || 0 }} mã
+              </span>
+            </div>
+          </el-card>
+        </el-col>
+      </el-row>
+
+      <el-alert
+        v-if="isTrash"
+        type="warning"
+        :closable="false"
+        style="margin-bottom: 12px"
+        title="Đang xem Thùng rác — Các nick tại đây bị ẩn khỏi Kho Muse, không xuất hiện khi Xuất tất cả và không tham gia Buff chéo 2B. Bạn có thể khôi phục lại bất kỳ lúc nào hoặc xóa vĩnh viễn."
+      />
+
+      <el-space wrap style="margin-bottom: 10px">
+        <el-button @click="load(false)"><el-icon><Refresh /></el-icon>Làm mới</el-button>
+        <el-select v-if="!isTrash" :model-value="filter" style="width: 215px" @update:model-value="setFilter">
+          <el-option label="Tất cả trong Kho Muse" value="all" />
+          <el-option label="Nick 10/10 (Chạy ngay)" value="live_10" />
+          <el-option label="Nick 7/10 (Xác minh / Waitlist)" value="unactivated_7" />
+          <el-option label="Chưa đổi mã (10/10 đi buff)" value="activated" />
+          <el-option label="Đã đổi mã mời" value="redeemed" />
+          <el-option label="Có mã mời riêng" value="has_own_code" />
+          <el-option label="Chưa kiểm tra" value="unchecked" />
+          <el-option label="Còn sống (200)" value="live" />
+          <el-option label="Không quyền / Hết hạn" value="token_invalid" />
+          <el-option :label="`Thùng rác (${summary.trash || 0})`" value="trash" />
         </el-select>
 
-        <el-select
-          v-model="form.proxy" filterable clearable allow-create default-first-option
-          :reserve-keyword="false" placeholder="测活/补兑代理（推荐JP）"
-          style="width: 230px"
+        <el-button
+          v-if="!isAllFilterSelected"
+          type="primary" plain
+          :loading="selectingAll"
+          :disabled="!total"
+          @click="selectAllMatching"
         >
-          <el-option v-for="p in proxyList" :key="p" :label="p" :value="p" />
-        </el-select>
-
-        <el-button :loading="checking" @click="doCheck('unchecked')">测活未测</el-button>
-        <el-button :loading="checking" @click="doCheck('all')">测活本页</el-button>
-        <el-button :loading="checking" :disabled="!selected.length" @click="doCheck('selected')">
-          测活选中 ({{ selected.length }})
+          <el-icon><Select /></el-icon>Chọn tất cả ({{ total }})
+        </el-button>
+        <el-button
+          v-if="selectedCount"
+          plain
+          @click="clearSelectionState"
+        >
+          <el-icon><Close /></el-icon>Bỏ chọn ({{ selectedCount }})
         </el-button>
 
-        <el-button type="success" plain :disabled="!selected.length" @click="openRedeemSelected">
-          补兑邀请码 ({{ selected.length }})
-        </el-button>
+        <template v-if="!isTrash">
+          <el-select
+            v-model="form.proxy" filterable clearable allow-create default-first-option
+            :reserve-keyword="false" placeholder="Proxy kiểm tra/đổi bù (khuyên dùng JP)"
+            style="width: 245px"
+          >
+            <el-option v-for="p in proxyList" :key="p" :label="p" :value="p" />
+          </el-select>
 
-        <el-divider direction="vertical" />
-
-        <el-dropdown trigger="click" @command="doExport" @visible-change="(v) => v && loadExportFormats()">
-          <el-button :loading="exporting" type="primary" plain>
-            <el-icon><Download /></el-icon>{{ exportBtnText }}
-            <el-icon class="el-icon--right"><ArrowDown /></el-icon>
+          <el-button :loading="checking" @click="doCheck('unchecked')">Kiểm tra chưa đo</el-button>
+          <el-button :loading="checking" @click="doCheck('all')">Kiểm tra trang này</el-button>
+          <el-button :loading="checking" :disabled="!selectedCount" @click="doCheck('selected')">
+            Kiểm tra đã chọn ({{ selectedCount }})
           </el-button>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item v-for="f in exportFormats" :key="f.id" :command="f" :divided="f.mode === 'download'">
-                {{ f.label }}
-                <span v-if="f.note" class="hint" style="margin-left: 6px">{{ f.note }}</span>
-              </el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
 
-        <el-button type="danger" plain :disabled="!selected.length" @click="deleteSelected">
-          删除选中 ({{ selected.length }})
-        </el-button>
-        <el-button type="danger" plain @click="deleteAll">清空全部</el-button>
+          <el-button type="success" plain :disabled="!selectedCount" @click="openRedeemSelected">
+            Đổi mã bù ({{ selectedCount }})
+          </el-button>
+          <el-button type="success" :disabled="!summary.activated" @click="buffAll2B">
+            🚀 Buff chéo tất cả ({{ summary.activated || 0 }} → 2B)
+          </el-button>
+          <el-button type="primary" plain @click="sendToBuff">
+            <el-icon><Share /></el-icon>Buff mã mời{{ selectedCount ? ` (${selectedTier10Emails.length})` : '' }}
+          </el-button>
+
+          <el-divider direction="vertical" />
+
+          <el-dropdown trigger="click" @command="doExport" @visible-change="(v) => v && loadExportFormats()">
+            <el-button :loading="exporting" type="primary" plain>
+              <el-icon><Download /></el-icon>{{ exportBtnText }}
+              <el-icon class="el-icon--right"><ArrowDown /></el-icon>
+            </el-button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item v-for="f in exportFormats" :key="f.id" :command="f" :divided="f.mode === 'download'">
+                  {{ f.label }}
+                  <span v-if="f.note" class="hint" style="margin-left: 6px">{{ f.note }}</span>
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+
+          <el-button type="danger" plain :disabled="!selectedCount" @click="deleteSelected">
+            <el-icon><Delete /></el-icon>Vào thùng rác ({{ selectedCount }})
+          </el-button>
+          <el-button type="danger" plain :disabled="!total" @click="deleteAll">Dọn vào thùng rác</el-button>
+        </template>
+
+        <template v-else>
+          <el-button type="success" :disabled="!selectedCount" @click="restoreSelected">
+            Khôi phục đã chọn ({{ selectedCount }})
+          </el-button>
+          <el-button type="primary" plain :disabled="!total" @click="restoreAllTrash">
+            Khôi phục tất cả ({{ total }})
+          </el-button>
+          <el-button type="danger" plain :disabled="!selectedCount" @click="deleteSelected">
+            Xóa vĩnh viễn ({{ selectedCount }})
+          </el-button>
+          <el-button type="danger" :disabled="!total" @click="deleteAll">
+            Dọn sạch thùng rác
+          </el-button>
+          <el-button plain @click="setFilter('all')">Quay lại Kho Muse</el-button>
+        </template>
+
         <span class="hint">{{ checkResult }}</span>
       </el-space>
+
+      <div
+        v-if="selectedCount > 0"
+        style="margin-bottom: 10px; padding: 8px 12px; border-radius: 8px; background: var(--el-fill-color-light); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px"
+      >
+        <span v-if="isAllFilterSelected">
+          Đã chọn toàn bộ <b>{{ selectedCount }}</b> tài khoản trong {{ isTrash ? 'Thùng rác' : 'bộ lọc hiện tại' }}.
+        </span>
+        <span v-else-if="isAllPageSelected && total > rows.length">
+          Đã chọn <b>{{ selectedCount }}</b> tài khoản (đủ {{ rows.length }} dòng trên trang này).
+        </span>
+        <span v-else>
+          Đã chọn <b>{{ selectedCount }}</b> / {{ total }} tài khoản.
+        </span>
+        <el-button
+          v-if="!isAllFilterSelected && total > selectedCount"
+          link type="primary" :loading="selectingAll" @click="selectAllMatching"
+        >
+          Chọn tất cả {{ total }} tài khoản khớp bộ lọc
+        </el-button>
+        <el-button link type="info" @click="clearSelectionState">Bỏ chọn tất cả</el-button>
+      </div>
 
       <el-skeleton v-if="loading && !rows.length" :rows="6" animated style="padding: 8px 0" />
       <el-table
         v-else
-        v-loading="loading" :data="rows" size="small" stripe
-        @selection-change="(v) => (selected = v)"
+        ref="tableRef"
+        v-loading="loading" :data="rows" row-key="email" size="small" stripe
+        @selection-change="onTableSelectionChange"
       >
         <el-table-column type="selection" width="42" />
-        <el-table-column prop="email" label="邮箱" min-width="195" show-overflow-tooltip />
-        <el-table-column label="注册状态" width="110">
+        <el-table-column prop="email" label="Email" min-width="195" show-overflow-tooltip />
+        <el-table-column label="Cấp độ" width="84" align="center">
+          <template #default="{ row }">
+            <el-tag size="small" :type="isTier10(row) ? 'success' : 'warning'" effect="light">
+              {{ isTier10(row) ? '10/10' : '7/10' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="Trạng thái ĐK" width="120">
           <template #default="{ row }">
             <StatusDot
               :type="(REG_STATUS[row.status] || {}).type || 'info'"
-              :text="(REG_STATUS[row.status] || {}).text || row.status || '未知'"
+              :text="(REG_STATUS[row.status] || {}).text || row.status || 'Không rõ'"
             />
           </template>
         </el-table-column>
-        <el-table-column label="自有邀请码" min-width="155">
+        <el-table-column label="Mã mời riêng" min-width="180">
           <template #default="{ row }">
-            <el-button
-              v-if="row.own_code" size="small" text type="success"
-              class="cell-copy mono" @click="copyText(row.own_code)"
-            >
-              {{ row.own_code }}<el-icon class="ico"><CopyDocument /></el-icon>
-            </el-button>
-            <span v-else class="hint">—</span>
+            <div style="display: flex; align-items: center; gap: 4px">
+              <el-button
+                v-if="row.own_code" size="small" text type="success"
+                class="cell-copy mono" @click="copyText(row.own_code)"
+              >
+                {{ row.own_code }}<el-icon class="ico"><CopyDocument /></el-icon>
+              </el-button>
+              <span v-else class="hint">—</span>
+              <el-tag
+                v-if="row.invite_info?.use_count != null"
+                size="small" type="info" effect="plain"
+              >{{ row.invite_info.use_count }}/{{ row.invite_info.max_uses }}</el-tag>
+            </div>
           </template>
         </el-table-column>
-        <el-table-column label="Hatch测活" width="125">
+        <el-table-column label="Kiểm tra Hatch" width="135">
           <template #default="{ row }">
             <StatusDot
               v-if="liveOf(row)"
@@ -442,34 +786,44 @@ onActivated(() => load())
             <span v-else class="hint">—</span>
           </template>
         </el-table-column>
-        <el-table-column prop="ip" label="出口 IP" width="130" show-overflow-tooltip>
+        <el-table-column prop="ip" label="IP đầu ra" width="130" show-overflow-tooltip>
           <template #default="{ row }">
             <span v-if="row.ip" class="mono" style="font-size: 12px">{{ row.ip }}</span>
             <span v-else class="hint">—</span>
           </template>
         </el-table-column>
-        <el-table-column label="时间" width="155">
-          <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
+        <el-table-column :label="isTrash ? 'Đã xóa lúc' : 'Thời gian'" width="155">
+          <template #default="{ row }">{{ fmtTime(isTrash ? (row.deleted_at || row.created_at) : row.created_at) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="190" fixed="right">
+        <el-table-column label="Thao tác" :width="isTrash ? 245 : 210" fixed="right">
           <template #default="{ row }">
-            <el-button size="small" text @click="viewCred(row.email)">查看凭证</el-button>
-            <el-button
-              v-if="row.status !== 'redeemed' && row.st_len > 0"
-              size="small" text type="success" @click="openRedeemOne(row)"
-            >补兑</el-button>
-            <el-button size="small" text type="danger" @click="deleteOne(row.email)">删除</el-button>
+            <el-button size="small" text @click="viewCred(row.email)">Xem chi tiết</el-button>
+            <template v-if="!isTrash">
+              <el-button
+                v-if="row.status !== 'redeemed' && row.st_len > 0"
+                size="small" text type="success" @click="openRedeemOne(row)"
+              >Đổi bù</el-button>
+              <el-button size="small" text type="danger" @click="deleteOne(row.email)">Xóa</el-button>
+            </template>
+            <template v-else>
+              <el-button size="small" text type="success" @click="restoreOne(row.email)">Khôi phục</el-button>
+              <el-button size="small" text type="danger" @click="deleteOne(row.email)">Xóa hẳn</el-button>
+            </template>
           </template>
         </el-table-column>
         <template #empty>
-          <el-empty description="暂无 Muse 注册结果，去「单次注册」或「全自动批量」开始" :image-size="70" />
+          <el-empty
+            :description="isTrash ? 'Thùng rác đang trống' : 'Chưa có kết quả đăng ký Muse, hãy vào «Đăng ký lẻ» hoặc «Chạy hàng loạt» để bắt đầu'"
+            :image-size="70"
+          />
         </template>
       </el-table>
 
       <div style="display: flex; justify-content: center; margin-top: 14px">
         <el-pagination
-          v-model:current-page="page" :page-size="PAGE_SIZE" :total="total"
-          layout="prev, pager, next, total" background
+          v-model:current-page="page" v-model:page-size="pageSize"
+          :page-sizes="[20, 50, 100, 200, 500]" :total="total"
+          layout="total, sizes, prev, pager, next" background
         />
       </div>
 
@@ -477,17 +831,17 @@ onActivated(() => load())
       <el-dialog v-model="exportVisible" width="720px" top="8vh">
         <template #header>
           <div style="display: flex; align-items: center; gap: 12px">
-            <span style="font-weight: 600">导出 · {{ exportLabel }}</span>
-            <el-tag size="small" type="info">共 {{ exportCount }} 个账号</el-tag>
+            <span style="font-weight: 600">Xuất dữ liệu · {{ exportLabel }}</span>
+            <el-tag size="small" type="info">Tổng {{ exportCount }} tài khoản</el-tag>
           </div>
         </template>
         <el-input :model-value="exportText" type="textarea" :rows="14" readonly class="mono" />
         <template #footer>
           <el-button @click="copyText(exportText)">
-            <el-icon><CopyDocument /></el-icon>复制全部
+            <el-icon><CopyDocument /></el-icon>Sao chép tất cả
           </el-button>
           <el-button type="primary" @click="downloadExport">
-            <el-icon><Download /></el-icon>下载 {{ exportFilename }}
+            <el-icon><Download /></el-icon>Tải xuống {{ exportFilename }}
           </el-button>
           <el-button
             type="danger" plain
@@ -495,7 +849,7 @@ onActivated(() => load())
             :disabled="!exportedEmails.length"
             @click="downloadAndDelete"
           >
-            <el-icon><Delete /></el-icon>下载并删除这 {{ exportedEmails.length }} 个号
+            <el-icon><Delete /></el-icon>Tải xuống & xóa {{ exportedEmails.length }} TK này
           </el-button>
         </template>
       </el-dialog>
@@ -505,42 +859,42 @@ onActivated(() => load())
         <template #header>
           <div style="display: flex; align-items: center; gap: 12px">
             <span class="mono" style="font-weight: 600">{{ credEmail }}</span>
-            <el-button size="small" @click="copyAllJson">复制完整 JSON</el-button>
+            <el-button size="small" @click="copyAllJson">Sao chép toàn bộ JSON</el-button>
           </div>
         </template>
         <div v-for="r in credRows" :key="r.key" style="margin-bottom: 12px">
           <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 4px">
             <span class="mono" style="font-weight: 600; color: var(--brand)">{{ r.key }}</span>
             <el-tag size="small" type="info">len={{ r.val.length }}</el-tag>
-            <el-button size="small" @click="copyText(r.val)">复制</el-button>
+            <el-button size="small" @click="copyText(r.val)">Sao chép</el-button>
           </div>
           <el-input :model-value="r.val" :type="r.val.length > 80 ? 'textarea' : 'text'" :rows="2" readonly class="mono" />
         </div>
-        <el-empty v-if="!credRows.length" description="无凭证字段" />
+        <el-empty v-if="!credRows.length" description="Không có trường thông tin nào" />
       </el-dialog>
 
       <!-- 补兑邀请码弹窗 -->
-      <el-dialog v-model="redeemVisible" title="补兑 Muse 邀请码" width="520px" top="12vh">
+      <el-dialog v-model="redeemVisible" title="Đổi bù mã mời Muse" width="520px" top="12vh">
         <p class="hint" style="margin-bottom: 14px">
-          将对选中的 <b>{{ redeemEmails.length }}</b> 个账号自动执行：<code>wake_vm</code>（必调，防止误判 invalid）→ <code>stateful-sharing</code> → <code>redeem</code> → 提取本账号专属邀请码。
+          Hệ thống sẽ tự động chạy cho <b>{{ redeemEmails.length }}</b> tài khoản đã chọn: <code>wake_vm</code> (bắt buộc, tránh báo invalid giả) → <code>stateful-sharing</code> → <code>redeem</code> → trích xuất mã mời riêng.
         </p>
         <el-form label-position="top">
-          <el-form-item label="兑换来源">
+          <el-form-item label="Nguồn mã mời">
             <el-radio-group v-model="redeemMode">
-              <el-radio value="pool">从邀请码池取码（余 {{ invites.remaining_uses }} 次）</el-radio>
-              <el-radio value="single">手动指定邀请码</el-radio>
+              <el-radio value="pool">Lấy từ kho mã mời (Còn {{ invites.remaining_uses }} lượt)</el-radio>
+              <el-radio value="single">Nhập mã mời thủ công</el-radio>
             </el-radio-group>
           </el-form-item>
-          <el-form-item v-if="redeemMode === 'single'" label="邀请码">
-            <el-input v-model="redeemCode" class="mono" placeholder="输入有效 Muse 邀请码" />
+          <el-form-item v-if="redeemMode === 'single'" label="Mã mời">
+            <el-input v-model="redeemCode" class="mono" placeholder="Nhập mã mời Muse hợp lệ" />
           </el-form-item>
           <el-form-item>
-            <el-checkbox v-model="redeemAutoPool">兑换后产出的自有邀请码自动加入邀请码池</el-checkbox>
+            <el-checkbox v-model="redeemAutoPool">Tự động đưa mã mời riêng sinh ra vào kho mã mời</el-checkbox>
           </el-form-item>
         </el-form>
         <template #footer>
-          <el-button @click="redeemVisible = false">取消</el-button>
-          <el-button type="primary" :loading="redeemSaving" @click="submitRedeem">立即兑换</el-button>
+          <el-button @click="redeemVisible = false">Hủy</el-button>
+          <el-button type="primary" :loading="redeemSaving" @click="submitRedeem">Đổi ngay</el-button>
         </template>
       </el-dialog>
     </el-card>

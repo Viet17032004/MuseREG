@@ -6,7 +6,8 @@ const KEY = 'muse_register_form_v2'
 const defaults = {
   proxy: '',
   otpTimeout: 120,
-  lang: 'ja',
+  lang: 'en-US',
+  autoLang: 'en-US',
   impersonate: 'chrome142',
   // 单次注册选项
   redeemMode: 'pool',          // 'pool' | 'single' | 'none'
@@ -29,6 +30,8 @@ const defaults = {
   autoSendFalco: true,
   autoResolveIp: true,
   autoStopOnReject: true,
+  autoNordRotate: true,
+  autoNordCountries: ['TW', 'HK', 'NZ'],
 }
 
 export function proxyText(form) {

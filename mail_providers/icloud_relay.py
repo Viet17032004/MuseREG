@@ -671,12 +671,12 @@ class ICloudRelayProvider(MailProvider):
     """iCloud 隐藏邮箱（4173 本地工作台 / 第三方中转 / muse-protocol OTP 源）。"""
 
     kind = "icloud_relay"
-    display_name = "iCloud 中转 / OTP 链接池"
+    display_name = "Kho link trung gian iCloud / OTP"
     pooled = True
     ephemeral = False
 
     line_segments = 2
-    import_hint = "email----取件链接或OTP源URL"
+    import_hint = "email----Link lấy thư hoặc URL nguồn OTP"
     import_placeholder = (
         "xxx@icloud.com----http://127.0.0.1:4173/openapi/mail/xxx%40icloud.com/TOKEN/latest"
     )

@@ -26,9 +26,9 @@ const selected = ref([])
 const loading = ref(false)
 
 const STATUS_MAP = {
-  available: { type: 'success', text: '可用' },
-  exhausted: { type: 'info', text: '已用满' },
-  invalid: { type: 'danger', text: '无效' },
+  available: { type: 'success', text: 'Khả dụng' },
+  exhausted: { type: 'info', text: 'Đã hết lượt' },
+  invalid: { type: 'danger', text: 'Không hợp lệ' },
 }
 
 const availableCodesText = computed(() =>
@@ -56,13 +56,13 @@ async function load(resetPage = false) {
 
 async function doImport() {
   if (!draft.value.trim()) {
-    ElMessage.warning('请先粘贴邀请码')
+    ElMessage.warning('Vui lòng dán mã mời trước')
     return
   }
   importing.value = true
   try {
     const r = await importInvites(draft.value, maxUses.value || 30)
-    ElMessage.success(`新增 ${r.inserted} 个邀请码${r.skipped ? `（跳过已存在 ${r.skipped} 个）` : ''}`)
+    ElMessage.success(`Đã thêm ${r.inserted} mã mời${r.skipped ? ` (bỏ qua ${r.skipped} mã đã tồn tại)` : ''}`)
     draft.value = ''
     statsStore.refresh()
     await load(true)
@@ -75,7 +75,7 @@ async function doImport() {
 
 async function confirm(msg) {
   try {
-    await ElMessageBox.confirm(msg, '确认', { type: 'warning', confirmButtonText: '确定', cancelButtonText: '取消' })
+    await ElMessageBox.confirm(msg, 'Xác nhận', { type: 'warning', confirmButtonText: 'Xác nhận', cancelButtonText: 'Hủy' })
     return true
   } catch (_) { return false }
 }
@@ -83,21 +83,21 @@ async function confirm(msg) {
 async function deleteSelected() {
   const codes = selected.value.map((r) => r.code)
   if (!codes.length) return
-  if (!(await confirm(`确定删除选中的 ${codes.length} 个邀请码？`))) return
+  if (!(await confirm(`Xóa ${codes.length} mã mời đã chọn?`))) return
   try {
     const r = await deleteInvites({ codes })
-    ElMessage.success(`已删除 ${r.deleted} 个`)
+    ElMessage.success(`Đã xóa ${r.deleted} mã`)
     statsStore.refresh()
     load()
   } catch (e) { ElMessage.error(e.message) }
 }
 
 async function deleteByStatus(st) {
-  const label = st === 'all' ? '全部邀请码' : `全部 ${st} 状态的邀请码`
-  if (!(await confirm(`确定删除${label}？`))) return
+  const label = st === 'all' ? 'toàn bộ mã mời' : `toàn bộ mã mời trạng thái ${st}`
+  if (!(await confirm(`Xác nhận xóa ${label}?`))) return
   try {
     const r = await deleteInvites({ status: st })
-    ElMessage.success(`已删除 ${r.deleted} 个`)
+    ElMessage.success(`Đã xóa ${r.deleted} mã`)
     statsStore.refresh()
     load(true)
   } catch (e) { ElMessage.error(e.message) }
@@ -106,17 +106,17 @@ async function deleteByStatus(st) {
 async function resetOne(code) {
   try {
     await resetInvites([code])
-    ElMessage.success('已重置为可用 (0/' + maxUses.value + ')')
+    ElMessage.success('Đã đặt lại thành khả dụng (0/' + maxUses.value + ')')
     statsStore.refresh()
     load()
   } catch (e) { ElMessage.error(e.message) }
 }
 
 async function deleteOne(code) {
-  if (!(await confirm(`删除邀请码 ${code}？`))) return
+  if (!(await confirm(`Xóa mã mời ${code}?`))) return
   try {
     await deleteInvites({ codes: [code] })
-    ElMessage.success('已删除')
+    ElMessage.success('Đã xóa')
     statsStore.refresh()
     load()
   } catch (e) { ElMessage.error(e.message) }
@@ -133,22 +133,22 @@ load()
     <el-row :gutter="16">
       <el-col :md="9" style="margin-bottom: 16px">
         <el-card shadow="never">
-          <template #header><span class="section-title" style="margin: 0">添加种子邀请码</span></template>
+          <template #header><span class="section-title" style="margin: 0">Thêm mã mời gốc (Seed)</span></template>
           <p class="hint" style="line-height: 1.65">
-            每行一个邀请码（也支持直接粘贴带 <code>?invite=</code> 的链接）。<br />
-            根据 <code>muse-protocol</code> 实测：每个邀请码最多可被兑换 <b>30 次</b>；而且每个兑换成功的新账号都会产出一枚自己的专属邀请码，开启<b>自动回流裂变</b>后，1 枚种子码即可无限滚动裂变。
+            Mỗi dòng một mã mời (hỗ trợ dán trực tiếp link có <code>?invite=</code>).<br />
+            Theo kiểm thử <code>muse-protocol</code>: mỗi mã mời dùng được tối đa <b>30 lần</b>; mỗi tài khoản mới đổi mã thành công sẽ sinh ra 1 mã mời riêng, bật <b>tự động nạp lại vào kho</b> sẽ nhân bản liên tục chỉ từ 1 mã gốc.
           </p>
           <el-form label-position="top">
-            <el-form-item label="单码最大可用次数">
+            <el-form-item label="Số lượt dùng tối đa mỗi mã">
               <el-input-number v-model="maxUses" :min="1" :max="100" />
             </el-form-item>
-            <el-form-item label="邀请码列表">
+            <el-form-item label="Danh sách mã mời">
               <el-input
                 v-model="draft" type="textarea" :rows="9" class="mono"
                 placeholder="MUSE-XXXX-YYYY&#10;MUSE-AAAA-BBBB"
               />
             </el-form-item>
-            <el-button type="primary" :loading="importing" @click="doImport">导入邀请码池</el-button>
+            <el-button type="primary" :loading="importing" @click="doImport">Nhập vào kho mã mời</el-button>
           </el-form>
         </el-card>
       </el-col>
@@ -158,29 +158,29 @@ load()
           <template #header>
             <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px">
               <span class="section-title" style="margin: 0">
-                邀请码池（可用 <b>{{ inviteStats.available }}</b> 枚 · 剩余可兑 <b>{{ inviteStats.remaining_uses }}</b> 次）
+                Kho mã mời (Khả dụng <b>{{ inviteStats.available }}</b> mã · Còn <b>{{ inviteStats.remaining_uses }}</b> lượt đổi)
               </span>
               <el-space wrap>
-                <el-select v-model="statusFilter" placeholder="全部状态" size="small" style="width: 120px" @change="load(true)">
-                  <el-option label="全部状态" value="" />
-                  <el-option label="可用" value="available" />
-                  <el-option label="已用满" value="exhausted" />
-                  <el-option label="无效" value="invalid" />
+                <el-select v-model="statusFilter" placeholder="Tất cả trạng thái" size="small" style="width: 145px" @change="load(true)">
+                  <el-option label="Tất cả trạng thái" value="" />
+                  <el-option label="Khả dụng" value="available" />
+                  <el-option label="Đã hết lượt" value="exhausted" />
+                  <el-option label="Không hợp lệ" value="invalid" />
                 </el-select>
-                <el-button size="small" @click="load(false)"><el-icon><Refresh /></el-icon>刷新</el-button>
-                <el-button size="small" :disabled="!availableCodesText" @click="copyText(availableCodesText)">复制当页可用码</el-button>
+                <el-button size="small" @click="load(false)"><el-icon><Refresh /></el-icon>Làm mới</el-button>
+                <el-button size="small" :disabled="!availableCodesText" @click="copyText(availableCodesText)">Chép mã khả dụng trang này</el-button>
                 <el-button size="small" type="danger" plain :disabled="!selected.length" @click="deleteSelected">
-                  删除选中 ({{ selected.length }})
+                  Xóa đã chọn ({{ selected.length }})
                 </el-button>
                 <el-dropdown trigger="click" @command="deleteByStatus">
                   <el-button size="small" type="danger" plain>
-                    清理<el-icon class="el-icon--right"><ArrowDown /></el-icon>
+                    Dọn dẹp<el-icon class="el-icon--right"><ArrowDown /></el-icon>
                   </el-button>
                   <template #dropdown>
                     <el-dropdown-menu>
-                      <el-dropdown-item command="exhausted">清除全部已用满</el-dropdown-item>
-                      <el-dropdown-item command="invalid">清除全部无效码</el-dropdown-item>
-                      <el-dropdown-item command="all" divided>清空全部邀请码</el-dropdown-item>
+                      <el-dropdown-item command="exhausted">Xóa toàn bộ mã hết lượt</el-dropdown-item>
+                      <el-dropdown-item command="invalid">Xóa toàn bộ mã không hợp lệ</el-dropdown-item>
+                      <el-dropdown-item command="all" divided>Xóa toàn bộ kho mã mời</el-dropdown-item>
                     </el-dropdown-menu>
                   </template>
                 </el-dropdown>
@@ -193,14 +193,14 @@ load()
             @selection-change="(v) => (selected = v)"
           >
             <el-table-column type="selection" width="42" />
-            <el-table-column label="邀请码" min-width="170">
+            <el-table-column label="Mã mời" min-width="170">
               <template #default="{ row }">
                 <el-button size="small" text type="primary" class="mono" @click="copyText(row.code)">
                   {{ row.code }}<el-icon style="margin-left: 4px"><CopyDocument /></el-icon>
                 </el-button>
               </template>
             </el-table-column>
-            <el-table-column label="状态" width="95">
+            <el-table-column label="Trạng thái" width="110">
               <template #default="{ row }">
                 <StatusDot
                   :type="(STATUS_MAP[row.status] || {}).type || 'info'"
@@ -208,7 +208,7 @@ load()
                 />
               </template>
             </el-table-column>
-            <el-table-column label="使用进度" width="120" align="center">
+            <el-table-column label="Tiến độ dùng" width="120" align="center">
               <template #default="{ row }">
                 <span class="mono">{{ row.used_count }} / {{ row.max_uses }}</span>
                 <el-tag v-if="row.in_flight" size="small" type="warning" style="margin-left: 4px">
@@ -216,23 +216,23 @@ load()
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column prop="source" label="来源" min-width="150" show-overflow-tooltip>
+            <el-table-column prop="source" label="Nguồn" min-width="150" show-overflow-tooltip>
               <template #default="{ row }">
-                <el-tag v-if="row.source === 'manual'" size="small" type="info" effect="plain">手动导入</el-tag>
+                <el-tag v-if="row.source === 'manual'" size="small" type="info" effect="plain">Nhập thủ công</el-tag>
                 <el-tag v-else size="small" type="success" effect="plain">{{ row.source }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="入池时间" width="155">
+            <el-table-column label="Thời gian thêm" width="155">
               <template #default="{ row }">{{ fmtTime(row.created_at) }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="120" fixed="right">
+            <el-table-column label="Thao tác" width="120" fixed="right">
               <template #default="{ row }">
-                <el-button size="small" text type="primary" @click="resetOne(row.code)">重置</el-button>
-                <el-button size="small" text type="danger" @click="deleteOne(row.code)">删除</el-button>
+                <el-button size="small" text type="primary" @click="resetOne(row.code)">Đặt lại</el-button>
+                <el-button size="small" text type="danger" @click="deleteOne(row.code)">Xóa</el-button>
               </template>
             </el-table-column>
             <template #empty>
-              <el-empty description="邀请码池为空（可先添加 1 枚种子邀请码，或选择不兑码仅注册激活）" :image-size="68" />
+              <el-empty description="Kho mã mời trống (hãy thêm 1 mã gốc hoặc chọn đăng ký không đổi mã)" :image-size="68" />
             </template>
           </el-table>
 

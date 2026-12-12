@@ -8,61 +8,67 @@ const routes = [
     path: '/',
     name: 'dashboard',
     component: () => import('@/views/Dashboard.vue'),
-    meta: { title: '仪表盘', icon: 'Odometer', group: '概览' },
+    meta: { title: 'Tổng quan', icon: 'Odometer', group: 'Tổng quan' },
   },
   {
     path: '/import',
     name: 'import',
     component: () => import('@/views/Import.vue'),
-    meta: { title: '导入邮箱', icon: 'Upload', group: '注册' },
+    meta: { title: 'Nhập Email', icon: 'Upload', group: 'Đăng ký' },
   },
   {
     path: '/invites',
     name: 'invites',
     component: () => import('@/views/InvitePool.vue'),
-    meta: { title: '邀请码池', icon: 'Ticket', group: '注册' },
+    meta: { title: 'Kho mã mời', icon: 'Ticket', group: 'Đăng ký' },
   },
   {
     path: '/register',
     name: 'register',
     component: () => import('@/views/Register.vue'),
-    meta: { title: '单次注册', icon: 'VideoPlay', group: '注册' },
+    meta: { title: 'Đăng ký lẻ', icon: 'VideoPlay', group: 'Đăng ký' },
   },
   {
     path: '/auto',
     name: 'auto',
     component: () => import('@/views/AutoLoop.vue'),
-    meta: { title: '全自动批量', icon: 'MagicStick', group: '注册' },
+    meta: { title: 'Chạy hàng loạt', icon: 'MagicStick', group: 'Đăng ký' },
+  },
+  {
+    path: '/cross-invite',
+    name: 'cross_invite',
+    component: () => import('@/views/CrossInvite.vue'),
+    meta: { title: 'Buff mã mời & Token', icon: 'Share', group: 'Đăng ký' },
   },
   {
     path: '/proxy',
     name: 'proxy',
     component: () => import('@/views/ProxyPool.vue'),
-    meta: { title: '代理池', icon: 'Connection', group: '注册' },
+    meta: { title: 'Kho Proxy', icon: 'Connection', group: 'Đăng ký' },
   },
   {
     path: '/pool',
     name: 'pool',
     component: () => import('@/views/Pool.vue'),
-    meta: { title: '邮箱列表', icon: 'Files', group: '数据' },
+    meta: { title: 'Danh sách Email', icon: 'Files', group: 'Dữ liệu' },
   },
   {
     path: '/registered',
     name: 'registered',
     component: () => import('@/views/Registered.vue'),
-    meta: { title: '注册结果', icon: 'CircleCheck', group: '数据' },
+    meta: { title: 'Kho Muse', icon: 'CircleCheck', group: 'Dữ liệu' },
   },
   {
     path: '/runs',
     name: 'runs',
     component: () => import('@/views/Runs.vue'),
-    meta: { title: '运行记录', icon: 'Document', group: '数据' },
+    meta: { title: 'Lịch sử chạy', icon: 'Document', group: 'Dữ liệu' },
   },
   {
     path: '/settings/mail',
     name: 'mail',
     component: () => import('@/views/MailConfig.vue'),
-    meta: { title: '邮箱配置', icon: 'Message', group: '配置' },
+    meta: { title: 'Cấu hình Email', icon: 'Message', group: 'Cài đặt' },
   },
 ]
 
@@ -73,7 +79,7 @@ const router = createRouter({
 
 router.beforeEach((to, from, next) => {
   NProgress.start()
-  if (to.meta?.title) document.title = `${to.meta.title} · Muse Register`
+  if (to.meta?.title) document.title = `${to.meta.title} · MuseReg`
   next()
 })
 router.afterEach(() => {

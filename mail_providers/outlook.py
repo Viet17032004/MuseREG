@@ -513,13 +513,13 @@ class OutlookMailProvider(MailProvider):
     """
 
     kind = "outlook"
-    display_name = "Outlook 接码池"
+    display_name = "Kho Outlook nhận mã"
     pooled = True          # 号是买来的，用完/废了要换下一个
     ephemeral = False      # 地址固定，OpenAI 可能识别为已有账号
 
     line_segments = 4
-    import_hint = "每行一个：email----password----client_id----refresh_token"
-    import_placeholder = "xxx@hotmail.com----Pass123----9e5f94bc-xxxx----M.C5xx_xxx"
+    import_hint = "Mail|Pass|Refresh_token|Client_id (hoặc dùng ----)"
+    import_placeholder = "xxx@hotmail.com|Pass123|M.C5xx_xxx|9e5f94bc-e8a4-4e73-b8be-63364c29d753"
 
     config_fields: list[ConfigField] = []   # 凭证来自号池，无全局配置
 
@@ -547,23 +547,37 @@ class OutlookMailProvider(MailProvider):
 
     @classmethod
     def parse_line(cls, line: str) -> dict:
-        """4 段格式：email----password----client_id----refresh_token
-
-        非法行抛 ValueError 说明原因（不返回 None），
-        调用方会把原因连同行号报给用户。
+        """Hỗ trợ cả 2 dạng 4 phần:
+        - Mail|Pass|Refresh_token|Client_id
+        - email----password----client_id----refresh_token
         """
-        parts = line.split("----")
+        sep = "----" if "----" in line else ("|" if "|" in line else "----")
+        parts = line.split(sep)
         if len(parts) != 4:
             raise ValueError(
-                f"需要 4 段（email----password----client_id----refresh_token），"
-                f"实际 {len(parts)} 段"
+                f"Cần 4 phần (Mail|Pass|Refresh_token|Client_id hoặc ----), thực tế {len(parts)} phần"
             )
-        email, password, client_id, refresh = (p.strip() for p in parts)
+        email, password, p3, p4 = (p.strip() for p in parts)
         validate_email(email)
+
+        uuid_re = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+        if uuid_re.match(p4) and not uuid_re.match(p3):
+            refresh, client_id = p3, p4
+        elif uuid_re.match(p3) and not uuid_re.match(p4):
+            client_id, refresh = p3, p4
+        elif len(p3) > len(p4) and len(p3) >= 40:
+            refresh, client_id = p3, p4
+        elif sep == "|" and len(p4) <= 64 < len(p3):
+            refresh, client_id = p3, p4
+        elif sep == "|" and len(p3) >= 20 and len(p4) < 20:
+            refresh, client_id = p3, p4
+        else:
+            client_id, refresh = p3, p4
+
         if not client_id:
-            raise ValueError("client_id 为空")
+            raise ValueError("client_id trống")
         if len(refresh) < 20:
-            raise ValueError(f"refresh_token 太短（{len(refresh)} 字符，至少 20）")
+            raise ValueError(f"refresh_token quá ngắn ({len(refresh)} ký tự, tối thiểu 20)")
         return {
             "email": email.lower(),
             "password": password,

@@ -14,7 +14,7 @@ import time
 import uuid
 from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
 
-from curl_cffi import requests as cr
+from curl_cffi import CurlOpt, requests as cr
 
 logger = logging.getLogger("muse.client")
 
@@ -119,6 +119,16 @@ def normalize_proxy(proxy: str | None) -> str | None:
         return p
     if "@" in p:
         return f"http://{p}"
+    # Hỗ trợ [ipv6]:port hoặc [ipv6]:port:user:pass
+    if p.startswith("[") and "]:" in p:
+        bracket_end = p.index("]:")
+        host_part = p[:bracket_end + 1]
+        rest = p[bracket_end + 2:].split(":")
+        if len(rest) == 1 and rest[0].isdigit():
+            return f"http://{host_part}:{rest[0]}"
+        if len(rest) == 3 and rest[0].isdigit():
+            port, user, password = rest
+            return f"http://{user}:{password}@{host_part}:{port}"
     parts = p.split(":")
     if len(parts) == 4:
         host, port, user, password = parts
@@ -127,6 +137,16 @@ def normalize_proxy(proxy: str | None) -> str | None:
         host, port = parts
         return f"http://{host}:{port}"
     return f"http://{p}"
+
+
+def direct_curl_options(proxy: str | None) -> dict | None:
+    """Force IPv4 + DoH for direct curl_cffi sessions so Windows Split Tunneling does not stall c-ares DNS."""
+    if proxy:
+        return None
+    return {
+        CurlOpt.IPRESOLVE: 1,
+        CurlOpt.DOH_URL: "https://1.1.1.1/dns-query",
+    }
 
 
 class _TlsRetrySession:
@@ -187,6 +207,7 @@ class MuseClient:
             impersonate=impersonate,
             default_headers=False,
             proxies={"http": self.proxy, "https": self.proxy} if self.proxy else {"http": "", "https": ""},
+            curl_options=direct_curl_options(self.proxy),
             timeout=timeout,
         )
         raw_session.trust_env = False
@@ -361,9 +382,41 @@ class MuseClient:
                 return c.value
         return None
 
+    def cookie_header_string(self, domains=("muse.ai",)) -> str:
+        """Serialize cookies matching target domains as a standard HTTP Cookie header string."""
+        jar: dict[str, str] = {}
+        allowed = tuple((d or "").lstrip(".").lower() for d in (domains or ()))
+        for c in self.s.cookies.jar:
+            name = (c.name or "").strip()
+            if not name:
+                continue
+            dom = (getattr(c, "domain", "") or "").lstrip(".").lower()
+            if allowed and dom and not any(dom == a or dom.endswith("." + a) for a in allowed):
+                continue
+            jar[name] = c.value if c.value is not None else ""
+        return "; ".join(f"{k}={v}" for k, v in jar.items())
+
     def set_session_cookie(self, value: str, name: str = "hatch_sess", domain: str = "muse.ai"):
         if value:
             self.s.cookies.set(name, value, domain=domain, path="/")
+
+    def set_cookie_header(self, cookie_header: str, default_domain: str = "muse.ai"):
+        """Restore cookies from a serialized Cookie header string into the session jar."""
+        raw = (cookie_header or "").strip()
+        if not raw:
+            return
+        for part in raw.split(";"):
+            item = part.strip()
+            if "=" not in item:
+                continue
+            name, val = item.split("=", 1)
+            name = name.strip()
+            if not name:
+                continue
+            dom = default_domain
+            if name in ("wd", "dpr", "_fbp", "datr", "ps_n", "ps_l", "hatch_vml"):
+                dom = ".muse.ai"
+            self.s.cookies.set(name, val.strip(), domain=dom, path="/")
 
     # ---------- 激活 ----------
 
@@ -463,6 +516,27 @@ class MuseClient:
             headers=self._h(HEADERS_GET),
         )
 
+    def invite_info(self, create_if_missing: bool = False) -> dict:
+        """Lấy đầy đủ thông tin mã mời, lượt đã mời và phần thưởng token từ /api/hatch/invite."""
+        r = self.invite()
+        if r.status_code != 200:
+            return {"ok": False, "status_code": r.status_code}
+        data = self._json(r)
+        if create_if_missing and not (data.get("code") or data.get("inviteCode")):
+            state_raw = str(data.get("invite_state") or "").strip().lower()
+            if state_raw != "not_eligible":
+                r_post = self.s.post(
+                    BASE + "/api/hatch/invite",
+                    impersonate=self.fp,
+                    headers=self._h(HEADERS_JSON),
+                    data="",
+                )
+                if r_post.status_code == 200:
+                    post_data = self._json(r_post)
+                    if isinstance(post_data, dict) and post_data:
+                        data = {**data, **post_data}
+        return _parse_invite_payload(data, status_code=200)
+
     def is_live(self):
         try:
             return self.invite().status_code == 200
@@ -526,6 +600,32 @@ class MuseClient:
         if r.status_code != 200:
             return None
         return self._json(r).get("code")
+
+
+def _parse_invite_payload(data: dict, status_code: int = 200) -> dict:
+    """Chuẩn hóa JSON trả về từ GET/POST /api/hatch/invite."""
+    if not isinstance(data, dict):
+        data = {}
+    reward = data.get("reward") if isinstance(data.get("reward"), dict) else {}
+    code = str(data.get("code") or data.get("inviteCode") or "").strip()
+    max_uses = data.get("max_uses")
+    use_count = data.get("use_count")
+    uses_rem = data.get("uses_remaining")
+    if uses_rem is None and isinstance(max_uses, int) and isinstance(use_count, int):
+        uses_rem = max(0, max_uses - use_count)
+    return {
+        "ok": True,
+        "status_code": status_code,
+        "code": code,
+        "invite_link": str(data.get("invite_link") or "").strip(),
+        "invite_state": str(data.get("invite_state") or "").strip(),
+        "max_uses": int(max_uses) if isinstance(max_uses, (int, float)) else None,
+        "use_count": int(use_count) if isinstance(use_count, (int, float)) else None,
+        "uses_remaining": int(uses_rem) if isinstance(uses_rem, (int, float)) else None,
+        "has_redeemed_invite_code": bool(data.get("has_redeemed_invite_code")),
+        "reward_title": str(reward.get("title") or "").strip(),
+        "reward_body": str(reward.get("body") or "").strip(),
+    }
 
 
 def _uuid():

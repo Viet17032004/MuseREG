@@ -28,33 +28,64 @@ if sys.platform.startswith("win"):
 ROOT = Path(__file__).resolve().parent
 
 
+def _ensure_dependencies():
+    missing = []
+    for mod in ("fastapi", "uvicorn", "pydantic", "httpx", "curl_cffi"):
+        try:
+            __import__(mod)
+        except ImportError:
+            missing.append(mod)
+    if missing:
+        print(f"[!] Thieu thu vien ({', '.join(missing)}), dang cai dat tu requirements.txt ...")
+        import subprocess
+        req = ROOT / "requirements.txt"
+        cmd = [sys.executable, "-m", "pip", "install"]
+        cmd += ["-r", str(req)] if req.exists() else ["fastapi", "uvicorn[standard]", "pydantic>=2", "httpx>=0.27", "curl-cffi>=0.7"]
+        subprocess.check_call(cmd)
+
+
+def _run_supervisor(args) -> int:
+    import subprocess
+    child_cmd = [
+        sys.executable, str(Path(__file__).resolve()),
+        "--host", args.host,
+        "--port", str(args.port),
+    ]
+    if args.no_browser:
+        child_cmd.append("--no-browser")
+    if args.reload:
+        child_cmd.append("--reload")
+    env = dict(os.environ)
+    env["REGMUSE_SUPERVISOR"] = "1"
+    while True:
+        rc = subprocess.call(child_cmd, cwd=str(ROOT), env=env)
+        if rc == 42:
+            print("\n[Updater] Da ap dung ban cap nhat moi, dang khoi dong lai WebUI...\n")
+            if "--no-browser" not in child_cmd:
+                child_cmd.append("--no-browser")
+            continue
+        return rc
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="127.0.0.1", help="监听地址 (默认 127.0.0.1)")
-    ap.add_argument("--port", type=int, default=8766, help="监听端口 (默认 8765)")
+    ap.add_argument("--port", type=int, default=8766, help="监听端口 (默认 8766)")
     ap.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     ap.add_argument("--reload", action="store_true", help="开发模式 (代码改动自动重启)")
+    ap.add_argument("--supervisor", action="store_true", help="Giám sát và tự khởi động lại khi cập nhật")
     args = ap.parse_args()
 
-    # 确保依赖装了
-    try:
-        import fastapi  # noqa: F401
-        import uvicorn  # noqa: F401
-    except ImportError:
-        print("[!] 缺少依赖，正在安装 fastapi / uvicorn ...")
-        import subprocess
-        subprocess.check_call([
-            sys.executable, "-m", "pip", "install",
-            "fastapi", "uvicorn[standard]", "pydantic>=2",
-        ])
-        import fastapi  # noqa: F401
-        import uvicorn  # noqa: F401
+    _ensure_dependencies()
+
+    if args.supervisor:
+        raise SystemExit(_run_supervisor(args))
 
     sys.path.insert(0, str(ROOT))
     import uvicorn
 
     url = f"http://{args.host if args.host != '0.0.0.0' else '127.0.0.1'}:{args.port}/"
-    print(f"\n🔔 Muse 批量注册 WebUI 启动中...")
+    print(f"\n🔔 MuseReg WebUI đang khởi động...")
     print(f"   访问: {url}\n")
 
     if not args.no_browser:

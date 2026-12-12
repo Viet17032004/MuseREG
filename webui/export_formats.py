@@ -48,36 +48,53 @@ def _render_json_all(rows: list) -> bytes:
     return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
 
 
+def _cookie_line(r: dict) -> str:
+    hdr = _s(r, "cookie_header")
+    if hdr:
+        return hdr
+    sess = _s(r, "session_token")
+    return f"hatch_sess={sess}" if sess else ""
+
+
 FORMATS: list[ExportFormat] = [
     ExportFormat(
+        id="pipe_cookie",
+        label="Email|Password|Mã mời|Full Cookie",
+        filename="muse_pipe_cookie.txt",
+        render=lambda r: (
+            f'{_s(r, "email")}|{_s(r, "password")}|{_s(r, "own_code")}|{_cookie_line(r)}'
+        ),
+        note="Định dạng email|password|own_code|cookie_string đầy đủ",
+    ),
+    ExportFormat(
         id="email_sess",
-        label="邮箱----hatch_sess",
+        label="Email----hatch_sess",
         filename="muse_email_sess.txt",
         render=lambda r: f'{_s(r, "email")}----{_s(r, "session_token")}',
-        note="Muse 核心登录 Cookie 凭证",
+        note="Cookie đăng nhập cốt lõi của Muse",
     ),
     ExportFormat(
         id="hatch_sess",
-        label="仅 hatch_sess",
+        label="Chỉ hatch_sess",
         filename="hatch_sess.txt",
         render=lambda r: _s(r, "session_token"),
     ),
     ExportFormat(
         id="email_own_code",
-        label="邮箱----自有邀请码",
+        label="Email----Mã mời riêng",
         filename="muse_email_invites.txt",
         render=lambda r: f'{_s(r, "email")}----{_s(r, "own_code")}',
     ),
     ExportFormat(
         id="own_codes",
-        label="仅自有邀请码（可直接导入邀请码池）",
+        label="Chỉ mã mời riêng (nhập trực tiếp vào kho mã mời)",
         filename="muse_invite_codes.txt",
         render=lambda r: _s(r, "own_code"),
-        note="每个邀请码最多可供 30 个新账号兑换",
+        note="Mỗi mã dùng được cho tối đa 30 tài khoản mới",
     ),
     ExportFormat(
         id="full_line",
-        label="邮箱----AccountID----hatch_sess----自有邀请码",
+        label="Email----AccountID----hatch_sess----Mã mời riêng",
         filename="muse_full.txt",
         render=lambda r: (
             f'{_s(r, "email")}----{_s(r, "account_id")}----'
@@ -86,22 +103,22 @@ FORMATS: list[ExportFormat] = [
     ),
     ExportFormat(
         id="full_relay",
-        label="邮箱----hatch_sess----自有邀请码----取件URL",
+        label="Email----hatch_sess----Mã mời riêng----URL lấy mã",
         filename="muse_full_relay.txt",
         render=lambda r: (
             f'{_s(r, "email")}----{_s(r, "session_token")}----'
             f'{_s(r, "own_code")}----{_s(r, "relay_url")}'
         ),
-        note="含收件链接，请妥善保管",
+        note="Bao gồm link nhận thư, hãy bảo quản cẩn thận",
     ),
     ExportFormat(
         id="json_all",
-        label="完整 JSON 文件 (.json 下载)",
+        label="File JSON đầy đủ (tải về .json)",
         filename="muse_accounts.json",
         mode="download",
         mime="application/json; charset=utf-8",
         render_all=_render_json_all,
-        note="包含完整字段结构",
+        note="Chứa đầy đủ cấu trúc các trường",
     ),
 ]
 

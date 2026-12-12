@@ -126,9 +126,9 @@ class BatchRunner:
         s = cr.Session(impersonate="chrome142", proxies={"http": px, "https": px} if px else None, timeout=12)
         s.trust_env = False
         try:
-            r = s.get("https://api.ipify.org")
+            r = s.get("https://api64.ipify.org")
             ip = r.text.strip()
-            return ip if ip.count(".") == 3 else None
+            return ip if (ip.count(".") == 3 or ":" in ip) and len(ip) <= 64 else None
         finally:
             s.close()
 

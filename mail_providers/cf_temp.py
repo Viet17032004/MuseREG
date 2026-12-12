@@ -58,7 +58,7 @@ class CFTempEmailProvider(MailProvider):
     """
 
     kind = "cf_temp"
-    display_name = "CF Worker 临时邮箱"
+    display_name = "Email tạm CF Worker"
     pooled = False         # 地址自己造，无限量，不走号池
     ephemeral = True       # 每次新地址 → OpenAI 永远当新号
 
@@ -68,18 +68,18 @@ class CFTempEmailProvider(MailProvider):
 
     config_fields = [
         ConfigField(
-            "cf_api_url", "Worker 地址",
+            "cf_api_url", "Địa chỉ Worker",
             placeholder="https://mail.example.com",
-            help="Cloudflare Worker 的 HTTPS 地址，末尾不带斜杠",
+            help="URL HTTPS của Cloudflare Worker, không có dấu / ở cuối",
         ),
         ConfigField(
             "cf_admin_token", "Admin Token", type="password",
-            help="Worker 环境变量 ADMIN_PASSWORDS 的值",
+            help="Giá trị biến môi trường ADMIN_PASSWORDS của Worker",
         ),
         ConfigField(
-            "cf_domain", "收件域名",
+            "cf_domain", "Tên miền nhận thư",
             placeholder="example.com",
-            help="已配置 catch-all 的域名",
+            help="Tên miền đã cấu hình catch-all",
         ),
     ]
 

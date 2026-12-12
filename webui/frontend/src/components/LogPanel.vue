@@ -21,12 +21,12 @@ watch(
 <template>
   <div class="log-wrap">
     <div class="log-head">
-      <span class="section-title" style="margin: 0">实时日志</span>
-      <el-button size="small" text @click="runtime.clearLogs">清空</el-button>
+      <span class="section-title" style="margin: 0">Nhật ký thời gian thực</span>
+      <el-button size="small" text @click="runtime.clearLogs">Xóa</el-button>
     </div>
     <div ref="boxRef" class="log-box">
       <div v-for="l in logs" :key="l.id" class="line" :class="l.kind">{{ l.text }}</div>
-      <div v-if="!logs.length" class="line" style="color: #8a7">等待日志输出…</div>
+      <div v-if="!logs.length" class="line" style="color: #8a7">Đang chờ log xuất ra…</div>
     </div>
   </div>
 </template>

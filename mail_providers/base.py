@@ -477,7 +477,8 @@ def parse_import_line(line: str, kind: str = "") -> dict:
     if kind:
         return get_provider_class(kind).parse_line(line)
 
-    seg_count = len(line.split("----"))
+    sep = "----" if "----" in line else ("|" if "|" in line else "----")
+    seg_count = len(line.split(sep))
     candidates = [
         c for c in _PROVIDERS.values()
         if c.line_segments == seg_count and c.line_segments > 0

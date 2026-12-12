@@ -20,7 +20,7 @@ from typing import Optional
 from mail_providers import MailProviderError, get_provider_class
 from musepy.runner import proxy_endpoint
 
-from . import db, registrar
+from . import db, nordvpn, registrar, zioproxy
 
 logger = logging.getLogger("auto_loop")
 
@@ -70,6 +70,21 @@ class AutoLoopController:
         self._target_count: int = 0
         self._stop_on_reject: bool = True
 
+        self._nordvpn_rotate: bool = False
+        self._nordvpn_countries: list[str] = list(nordvpn.DEFAULT_COUNTRIES)
+        self._nord_rotator: Optional[nordvpn.NordVPNRotator] = None
+        self._nord_node_ok: int = 0
+        self._nord_epoch: int = 0
+        self._nord_in_flight: int = 0
+        self._nord_rotate_needed: bool = False
+        self._nord_rotate_reason: str = ""
+        self._nord_rotating: bool = False
+        self._nord_consecutive_empty: int = 0
+        self._nord_ready = threading.Event()
+        self._nord_ready.set()
+        self._nord_drained = threading.Event()
+        self._nord_drained.set()
+
     def start(self, options: dict) -> dict:
         with self._lock:
             if self._state in (AutoLoopState.RUNNING, AutoLoopState.PAUSED):
@@ -93,9 +108,28 @@ class AutoLoopController:
             self._target_count = max(0, int(self._options.get("target_count") or 0))
             self._stop_on_reject = bool(self._options.get("stop_on_reject", True))
             self._proxy_pool = _parse_proxy_pool(self._options.get("proxy_pool") or "")
+            self._nordvpn_rotate = bool(self._options.get("nordvpn_rotate", False))
+            self._nordvpn_countries = nordvpn.parse_countries(
+                self._options.get("nordvpn_countries")
+            )
+            self._nord_rotator = None
+            self._nord_node_ok = 0
+            self._nord_epoch = 0
+            self._nord_in_flight = 0
+            self._nord_rotate_needed = False
+            self._nord_rotate_reason = ""
+            self._nord_rotating = False
+            self._nord_consecutive_empty = 0
+            self._nord_ready.set()
+            self._nord_drained.set()
+            mode_desc = (
+                f"NordVPN auto-rotate ({','.join(self._nordvpn_countries)})"
+                if self._nordvpn_rotate
+                else f"代理池={len(self._proxy_pool)}"
+            )
             self._last_message = (
                 f"批量调度已启动 (并发={self._concurrency}, "
-                f"代理池={len(self._proxy_pool)}, max_per_ip={self._max_per_ip})"
+                f"{mode_desc}, max_per_ip={self._max_per_ip})"
             )
 
             self._manage_thread = threading.Thread(
@@ -129,6 +163,7 @@ class AutoLoopController:
                 return {"ok": False, "error": f"当前状态={self._state}，无法恢复"}
             # 恢复时清空内存坏代理表，允许用户修复代理后继续使用
             self._pool_bad.clear()
+            self._nord_consecutive_empty = 0
             self._pause_event.clear()
             self._state = AutoLoopState.RUNNING
             self._last_message = "批量任务已恢复运行"
@@ -141,6 +176,8 @@ class AutoLoopController:
                 return {"ok": False, "error": "当前未在运行"}
             self._stop_event.set()
             self._pause_event.clear()
+            self._nord_ready.set()
+            self._nord_drained.set()
             self._last_message = "已请求停止（等待当前 worker 收尾）"
         self._broadcast("state", self._snapshot())
         return {"ok": True}
@@ -210,6 +247,42 @@ class AutoLoopController:
         with self._lock:
             self._proxy_claims.discard(line)
 
+    def _try_rotate_zioproxy(self, worker_id: int, proxy_line: Optional[str]) -> bool:
+        """Gọi API đổi IP của ZiOProxy nếu proxy_line có gắn rotate_target."""
+        if not proxy_line:
+            return False
+        target = zioproxy.get_rotate_target(proxy_line)
+        if not target:
+            return False
+        cfg = zioproxy.get_config()
+        if not cfg.get("auto_rotate", True):
+            return False
+
+        with self._lock:
+            self._last_message = f"worker-{worker_id}: Đang gọi ZiOProxy API đổi IP mới..."
+        self._broadcast("state", self._snapshot())
+        try:
+            res = zioproxy.rotate_open_ip(
+                target,
+                wait_cooldown=bool(cfg.get("wait_cooldown", True)),
+                stop_event=self._stop_event,
+            )
+            with self._lock:
+                self._ip_switches += 1
+                self._last_message = (
+                    f"worker-{worker_id}: ZiOProxy đổi IP -> {res.get('ip') or 'IP mới'} "
+                    f"({res.get('city') or 'OK'})"
+                )
+            logger.info(
+                f"[auto_loop][W{worker_id}] ZiOProxy đổi IP thành công: "
+                f"ip={res.get('ip')} city={res.get('city')}"
+            )
+            self._broadcast("state", self._snapshot())
+            return True
+        except Exception as exc:
+            logger.warning(f"[auto_loop][W{worker_id}] ZiOProxy đổi IP thất bại: {exc}")
+            return False
+
     # ──────────────────────── 状态与通知 ────────────────────────
 
     def _snapshot(self) -> dict:
@@ -244,6 +317,17 @@ class AutoLoopController:
                 "concurrency": self._concurrency,
                 "proxy_pool_size": len(self._proxy_pool),
                 "stop_on_reject": self._stop_on_reject,
+                "nordvpn": {
+                    "enabled": self._nordvpn_rotate,
+                    "countries": list(self._nordvpn_countries),
+                    "node": self._nord_rotator.state.node if self._nord_rotator else "",
+                    "ip": self._nord_rotator.state.ip if self._nord_rotator else "",
+                    "cc": self._nord_rotator.state.cc if self._nord_rotator else "",
+                    "city": self._nord_rotator.state.city if self._nord_rotator else "",
+                    "node_ok": self._nord_node_ok,
+                    "pool_size": self._nord_rotator.pool_size if self._nord_rotator else 0,
+                    "rotating": self._nord_rotating,
+                },
                 "workers": workers_info,
                 "last_message": self._last_message,
                 "pool_stats": stats,
@@ -285,10 +369,165 @@ class AutoLoopController:
                 return True
         return False
 
+    # ──────────────────────── NordVPN 协同换IP ────────────────────────
+
+    def _nord_node_label_locked(self) -> str:
+        if self._nord_rotator and self._nord_rotator.state.node:
+            st = self._nord_rotator.state
+            return f"{st.node} ({st.ip})" if st.ip else st.node
+        return "NordVPN"
+
+    def _request_nordvpn_rotation_locked(self, reason: str) -> None:
+        self._nord_rotate_needed = True
+        self._nord_rotate_reason = reason
+        self._nord_ready.clear()
+
+    def _prepare_nordvpn_start(self) -> bool:
+        try:
+            rotator = nordvpn.NordVPNRotator(self._nordvpn_countries, live_fetch=True)
+            info = nordvpn.get_exit_info()
+            cc = (info.get("cc") or "").upper()
+            if info.get("ip") and cc in rotator.countries:
+                rotator.state = nordvpn.NordRotationState(
+                    node=f"Hiện tại ({cc})",
+                    ip=info["ip"],
+                    cc=cc,
+                    city=info.get("city") or "",
+                )
+                with self._lock:
+                    self._nord_rotator = rotator
+                    self._nord_epoch = 1
+                    self._last_message = (
+                        f"NordVPN sẵn sàng: {info['ip']} ({cc}), pool {rotator.pool_size} node"
+                    )
+                self._broadcast("state", self._snapshot())
+                return True
+
+            with self._lock:
+                self._nord_rotator = rotator
+                self._last_message = (
+                    f"🔄 IP hiện tại ({info.get('ip') or '?'} / {cc or '?'}) "
+                    f"chưa thuộc {','.join(rotator.countries)}, đang chuyển NordVPN..."
+                )
+            self._broadcast("state", self._snapshot())
+            st = rotator.rotate_next(stop_event=self._stop_event)
+            with self._lock:
+                self._nord_epoch = 1
+                self._ip_switches += 1
+                self._last_message = f"🔄 Đã nối {st.node} ({st.ip} · {st.cc})"
+            self._broadcast("state", self._snapshot())
+            return True
+        except InterruptedError:
+            return False
+        except Exception as exc:
+            msg = f"Không khởi tạo được NordVPN ({','.join(self._nordvpn_countries)}): {exc}"
+            with self._lock:
+                self._last_message = msg
+            self._broadcast("circuit_break", {"reason": msg})
+            self._broadcast("state", self._snapshot())
+            return False
+
+    def _execute_nordvpn_rotation(self) -> None:
+        try:
+            with self._lock:
+                in_flight = self._nord_in_flight
+                reason = self._nord_rotate_reason
+                self._last_message = (
+                    f"🔄 {reason} — chờ {in_flight} luồng chạy xong để xoay NordVPN..."
+                )
+            self._broadcast("state", self._snapshot())
+
+            deadline = time.time() + 90.0
+            while not self._stop_event.is_set() and time.time() < deadline:
+                if self._nord_drained.wait(timeout=0.4):
+                    break
+            if self._stop_event.is_set():
+                return
+
+            with self._lock:
+                if self._nord_node_ok == 0:
+                    self._nord_consecutive_empty += 1
+                else:
+                    self._nord_consecutive_empty = 0
+                empty_streak = self._nord_consecutive_empty
+                rotator = self._nord_rotator
+                cur_node = rotator.state.node if rotator else ""
+                node_ok = self._nord_node_ok
+
+            if empty_streak >= 8:
+                self._trigger_pause_alert(
+                    "Đã xoay 8 node NordVPN liên tiếp đều bị chặn — tạm dừng để kiểm tra"
+                )
+                return
+
+            if rotator is None:
+                return
+            if node_ok == 0 and cur_node and not cur_node.startswith("Hiện tại"):
+                rotator.mark_bad(cur_node)
+
+            with self._lock:
+                self._last_message = f"🔄 Đang chuyển sang node NordVPN mới ({','.join(rotator.countries)})..."
+            self._broadcast("state", self._snapshot())
+
+            st = rotator.rotate_next(stop_event=self._stop_event)
+            with self._lock:
+                self._nord_node_ok = 0
+                self._nord_epoch += 1
+                self._ip_switches += 1
+                self._last_message = f"🔄 Đã xoay sang {st.node} ({st.ip} · {st.cc})"
+            logger.info(f"[auto_loop][nordvpn] Đổi node -> {st.node} ({st.ip} {st.cc})")
+        except InterruptedError:
+            pass
+        except Exception as exc:
+            self._trigger_pause_alert(f"Xoay node NordVPN thất bại: {exc}")
+        finally:
+            with self._lock:
+                self._nord_rotate_needed = False
+                self._nord_rotating = False
+                self._nord_ready.set()
+            self._broadcast("state", self._snapshot())
+
+    def _wait_nordvpn_ready(self) -> bool:
+        while not self._stop_event.is_set():
+            if self._pause_event.is_set():
+                return True
+            start_rotate = False
+            with self._lock:
+                if self._nord_rotate_needed and not self._nord_rotating:
+                    self._nord_rotating = True
+                    self._nord_ready.clear()
+                    start_rotate = True
+                elif self._nord_ready.is_set() and not self._nord_rotate_needed:
+                    return True
+            if start_rotate:
+                self._execute_nordvpn_rotation()
+            else:
+                self._nord_ready.wait(timeout=0.3)
+        return False
+
+    def _enter_nord_flight(self) -> tuple[bool, int]:
+        with self._lock:
+            if not self._nordvpn_rotate:
+                return True, 0
+            if self._nord_rotate_needed or self._nord_rotating or not self._nord_ready.is_set():
+                return False, 0
+            self._nord_in_flight += 1
+            self._nord_drained.clear()
+            return True, self._nord_epoch
+
+    def _leave_nord_flight(self) -> None:
+        with self._lock:
+            if self._nord_in_flight > 0:
+                self._nord_in_flight -= 1
+            if self._nord_in_flight == 0:
+                self._nord_drained.set()
+
     # ──────────────────────── 主控与 Worker 循环 ────────────────────────
 
     def _manage_loop(self):
         try:
+            if self._nordvpn_rotate and not self._prepare_nordvpn_start():
+                return
             workers = []
             for wid in range(self._concurrency):
                 t = threading.Thread(
@@ -340,6 +579,9 @@ class AutoLoopController:
                     if self._stop_event.is_set():
                         return
 
+                if self._nordvpn_rotate and not self._wait_nordvpn_ready():
+                    return
+
                 mail_source = db.get_setting("mail_source", db.DEFAULT_MAIL_SOURCE)
                 try:
                     pooled = get_provider_class(mail_source).pooled
@@ -389,41 +631,60 @@ class AutoLoopController:
                     current_account = acc
                     retries = 0
 
-                # 选择或复用 sticky 代理
-                if proxy_line is None:
+                # 选择或复用 sticky 代理 (NordVPN Split Tunneling mode runs direct)
+                if self._nordvpn_rotate:
+                    proxy_line = ""
+                elif proxy_line is None:
                     proxy_line = self._pick_proxy(current=None, avoid=avoid_proxy)
                     avoid_proxy = None
+
+                entered, worker_epoch = self._enter_nord_flight()
+                if not entered:
+                    continue
 
                 run_options = dict(self._options)
                 run_options["proxy"] = proxy_line or ""
 
                 try:
-                    run_id = registrar.start_registration(current_account, run_options)
-                except Exception as exc:
-                    logger.exception(f"[worker-{worker_id}] 启动注册异常: {exc}")
-                    if pooled:
-                        db.release_unused(current_account["email"])
-                    current_account = None
-                    time.sleep(1.5)
-                    continue
+                    try:
+                        run_id = registrar.start_registration(current_account, run_options)
+                    except Exception as exc:
+                        logger.exception(f"[worker-{worker_id}] 启动注册异常: {exc}")
+                        if pooled:
+                            db.release_unused(current_account["email"])
+                        current_account = None
+                        time.sleep(1.5)
+                        continue
 
-                with self._lock:
-                    self._worker_status[worker_id] = {
+                    with self._lock:
+                        self._worker_status[worker_id] = {
+                            "email": current_account["email"],
+                            "run_id": run_id,
+                            "proxy": (
+                                self._nord_rotator.state.node
+                                if self._nordvpn_rotate and self._nord_rotator and self._nord_rotator.state.node
+                                else (proxy_endpoint(proxy_line) or "直连")
+                            ),
+                            "uses": self._nord_node_ok if self._nordvpn_rotate else uses,
+                            "started_at": time.time(),
+                        }
+                    self._broadcast("state", self._snapshot())
+                    self._broadcast("run_started", {
+                        "worker_id": worker_id,
                         "email": current_account["email"],
                         "run_id": run_id,
-                        "proxy": proxy_line or "",
-                        "uses": uses,
-                        "started_at": time.time(),
-                    }
-                self._broadcast("state", self._snapshot())
-                self._broadcast("run_started", {
-                    "worker_id": worker_id,
-                    "email": current_account["email"],
-                    "run_id": run_id,
-                    "proxy": proxy_endpoint(proxy_line) or "直连",
-                })
+                        "proxy": (
+                            self._nord_rotator.state.node
+                            if self._nordvpn_rotate and self._nord_rotator and self._nord_rotator.state.node
+                            else (proxy_endpoint(proxy_line) or "直连")
+                        ),
+                    })
 
-                run_row = self._wait_run_finish(run_id)
+                    run_row = self._wait_run_finish(run_id)
+                finally:
+                    if self._nordvpn_rotate:
+                        self._leave_nord_flight()
+
                 with self._lock:
                     self._worker_status.pop(worker_id, None)
 
@@ -436,6 +697,17 @@ class AutoLoopController:
                 if st == "done":
                     with self._lock:
                         self._registered_ok += 1
+                        if self._nordvpn_rotate and worker_epoch == self._nord_epoch:
+                            self._nord_node_ok += 1
+                            self._nord_consecutive_empty = 0
+                            if (
+                                self._nord_node_ok >= self._max_per_ip
+                                and not self._nord_rotate_needed
+                                and not (self._target_count and self._registered_ok >= self._target_count)
+                            ):
+                                self._request_nordvpn_rotation_locked(
+                                    f"Đạt {self._nord_node_ok}/{self._max_per_ip} nick trên {self._nord_node_label_locked()}"
+                                )
                         self._last_message = (
                             f"成功 {self._registered_ok} / 受限 {self._registered_waitlist} / 失败 {self._registered_fail}"
                         )
@@ -460,26 +732,55 @@ class AutoLoopController:
                         self._broadcast("state", self._snapshot())
                         return
 
-                    # 达 max_per_ip 上限后释放当前代理，换新代理
-                    if self._proxy_pool and uses >= self._max_per_ip and not self._stop_event.is_set():
-                        self._release_proxy(proxy_line)
-                        with self._lock:
-                            self._ip_switches += 1
-                        avoid_proxy = proxy_line
-                        proxy_line = None
-                        uses = 0
+                    # 达 max_per_ip 上限后优先通过 ZiOProxy API 原端口换 IP，否则释放当前代理换新代理
+                    if not self._nordvpn_rotate and uses >= self._max_per_ip and not self._stop_event.is_set():
+                        if self._try_rotate_zioproxy(worker_id, proxy_line):
+                            uses = 0
+                        elif self._proxy_pool:
+                            self._release_proxy(proxy_line)
+                            with self._lock:
+                                self._ip_switches += 1
+                            avoid_proxy = proxy_line
+                            proxy_line = None
+                            uses = 0
 
-                elif cat == "pre_send_network" and retries < 3 and len(self._proxy_pool) > 1:
-                    # 发码前网络失败：registrar 已把邮箱 release 回 available，这里重新 claim 同邮箱换代理重试
+                elif self._nordvpn_rotate and cat == "pre_send_network" and retries < 3:
                     retries += 1
-                    bad_px = proxy_line
-                    self._release_proxy(bad_px)
                     with self._lock:
-                        if bad_px:
-                            self._pool_bad.add(bad_px)
-                        self._ip_switches += 1
-                        self._last_message = f"worker-{worker_id}: 发码前网络异常，换代理重试 ({retries}/3) -> {real_email}"
-                    proxy_line = None
+                        if worker_epoch == self._nord_epoch and not self._nord_rotate_needed:
+                            self._request_nordvpn_rotation_locked(
+                                f"Node {self._nord_node_label_locked()} lỗi mạng trước OTP ({retries}/3)"
+                            )
+                        self._last_message = (
+                            f"worker-{worker_id}: Lỗi mạng trước OTP, chờ xoay NordVPN thử lại ({retries}/3) -> {real_email}"
+                        )
+                    if pooled:
+                        reclaimed = db.claim_account(current_account["email"])
+                        if reclaimed:
+                            reclaimed["pooled_claimed"] = True
+                            current_account = reclaimed
+                        else:
+                            current_account = None
+                    self._broadcast("state", self._snapshot())
+                    continue
+
+                elif cat == "pre_send_network" and retries < 3 and (
+                    len(self._proxy_pool) > 1 or zioproxy.get_rotate_target(proxy_line)
+                ):
+                    # 发码前网络失败：registrar 已把邮箱 release 回 available，这里重新 claim 同邮箱换代理/换IP重试
+                    retries += 1
+                    rotated = False
+                    if len(self._proxy_pool) <= 1 or zioproxy.get_rotate_target(proxy_line):
+                        rotated = self._try_rotate_zioproxy(worker_id, proxy_line)
+                    if not rotated:
+                        bad_px = proxy_line
+                        self._release_proxy(bad_px)
+                        with self._lock:
+                            if bad_px:
+                                self._pool_bad.add(bad_px)
+                            self._ip_switches += 1
+                            self._last_message = f"worker-{worker_id}: Lỗi mạng trước OTP, đổi proxy thử lại ({retries}/3) -> {real_email}"
+                        proxy_line = None
                     uses = 0
                     if pooled:
                         reclaimed = db.claim_account(current_account["email"])
@@ -494,6 +795,10 @@ class AutoLoopController:
                 elif cat == "region_waitlist":
                     with self._lock:
                         self._registered_waitlist += 1
+                        if self._nordvpn_rotate and worker_epoch == self._nord_epoch and not self._nord_rotate_needed:
+                            self._request_nordvpn_rotation_locked(
+                                f"Node {self._nord_node_label_locked()} gặp giới hạn vùng (waitlist)"
+                            )
                     current_account = None
                     retries = 0
                     self._broadcast("run_finished", {
@@ -503,10 +808,15 @@ class AutoLoopController:
                         "ok": False,
                         "category": "region_waitlist",
                     })
-                    if self._stop_on_reject:
+                    if self._nordvpn_rotate:
+                        pass
+                    elif self._stop_on_reject:
                         self._trigger_pause_alert(
                             f"触发地区受限 waitlist（账号 {real_email} 已入库保留）！请切换日本 (JP) 节点后点「恢复」"
                         )
+                    elif not self._stop_event.is_set():
+                        if self._try_rotate_zioproxy(worker_id, proxy_line):
+                            uses = 0
 
                 else:
                     # 若是 pre_send_network 但已耗尽重试，标记该号或暂停防死循环
@@ -514,9 +824,23 @@ class AutoLoopController:
                         if not self._stop_on_reject:
                             db.mark_failed(current_account["email"], f"[pre_send_network] 代理重试耗尽: {err}")
 
+                    is_ip_reject = (
+                        cat in ("server_rejected",)
+                        or "registrationblocked" in err.lower()
+                        or ("403" in err and "peemail" not in err.lower())
+                    )
                     with self._lock:
                         self._registered_fail += 1
                         self._last_message = f"最近失败 [{stage}]: {err[:80]}"
+                        if (
+                            self._nordvpn_rotate
+                            and is_ip_reject
+                            and worker_epoch == self._nord_epoch
+                            and not self._nord_rotate_needed
+                        ):
+                            self._request_nordvpn_rotation_locked(
+                                f"Node {self._nord_node_label_locked()} bị chặn [{stage}/{cat}]"
+                            )
                     current_account = None
                     retries = 0
                     self._broadcast("run_finished", {
@@ -526,10 +850,15 @@ class AutoLoopController:
                         "ok": False,
                         "category": cat,
                     })
-                    if self._stop_on_reject:
+                    if self._nordvpn_rotate and is_ip_reject:
+                        pass
+                    elif self._stop_on_reject:
                         self._trigger_pause_alert(
                             f"停批保护已触发 [{stage}/{cat}]: {err[:120]}（检查环境后可点「恢复」继续）"
                         )
+                    elif not self._nordvpn_rotate and not self._stop_event.is_set():
+                        if self._try_rotate_zioproxy(worker_id, proxy_line):
+                            uses = 0
 
                 self._broadcast("state", self._snapshot())
 

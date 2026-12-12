@@ -29,7 +29,7 @@ http.interceptors.response.use(
       data?.message ||
       error?.response?.statusText ||
       error?.message ||
-      '请求失败'
+      'Yêu cầu thất bại'
     const err = new Error(detail)
     err.status = error?.response?.status
     err.data = data
@@ -74,10 +74,10 @@ export async function copyText(text) {
       document.execCommand('copy')
       document.body.removeChild(ta)
     }
-    ElMessage.success('已复制到剪贴板')
+    ElMessage.success('Đã sao chép vào bộ nhớ tạm')
     return true
   } catch (e) {
-    ElMessage.error('复制失败: ' + e.message)
+    ElMessage.error('Sao chép thất bại: ' + e.message)
     return false
   }
 }
@@ -85,5 +85,5 @@ export async function copyText(text) {
 /** 时间戳(秒) -> 本地时间字符串 */
 export function fmtTime(ts) {
   if (!ts) return '-'
-  return new Date(ts * 1000).toLocaleString('zh-CN', { hour12: false })
+  return new Date(ts * 1000).toLocaleString('vi-VN', { hour12: false })
 }

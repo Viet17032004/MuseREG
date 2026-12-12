@@ -125,7 +125,7 @@ class _TlsRetrySession:
 
 
 def normalize_proxy(proxy: Optional[str]) -> Optional[str]:
-    """兼容 http://、socks5://（自动转 socks5h://）、host:port:user:pass 与 host:port。"""
+    """兼容 http://、socks5://（自动转 socks5h://）、host:port:user:pass 与 host:port（含 [ipv6]:port）。"""
     p = (proxy or "").strip()
     if not p:
         return None
@@ -137,6 +137,15 @@ def normalize_proxy(proxy: Optional[str]) -> Optional[str]:
         return p
     if "@" in p:
         return f"http://{p}"
+    if p.startswith("[") and "]:" in p:
+        bracket_end = p.index("]:")
+        host_part = p[:bracket_end + 1]
+        rest = p[bracket_end + 2:].split(":")
+        if len(rest) == 1 and rest[0].isdigit():
+            return f"http://{host_part}:{rest[0]}"
+        if len(rest) == 3 and rest[0].isdigit():
+            port, user, password = rest
+            return f"http://{user}:{password}@{host_part}:{port}"
     parts = p.split(":")
     if len(parts) == 4:
         host, port, user, password = parts

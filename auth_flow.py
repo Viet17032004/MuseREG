@@ -19,7 +19,7 @@ from curl_cffi import requests as cr
 
 from musepy import caa as _caa
 from musepy import falco as _falco
-from musepy.client import MuseClient, MuseError, normalize_proxy, random_dob
+from musepy.client import MuseClient, MuseError, direct_curl_options, normalize_proxy, random_dob
 from musepy.runner import GIVEN_NAMES, PRE_SEND_STAGES, SURNAMES, TRANSPORT_MARKERS
 
 logger = logging.getLogger("muse.flow")
@@ -46,20 +46,24 @@ class MuseFlowError(RuntimeError):
 
 
 def is_transport_exception(exc: BaseException) -> bool:
-    if isinstance(exc, ConnectionError):
+    if isinstance(exc, ConnectionError) or "connectionerror" in type(exc).__name__.lower():
         return True
     text = str(exc).lower()
     return any(m in text for m in TRANSPORT_MARKERS) or any(
-        k in text for k in ("ssl", "tls", "socks", "proxy", "dns", "name resolution", "curl: (6)", "curl: (97)")
+        k in text for k in (
+            "ssl", "tls", "socks", "proxy", "dns", "name resolution",
+            "curl: (6)", "curl: (55)", "curl: (97)", "connection was aborted",
+        )
     )
 
 
 def resolve_exit_ip(proxy: Optional[str], impersonate: str = "chrome142", timeout: int = 25) -> Optional[str]:
-    """通过 api.ipify.org 查询当前代理出口 IP。"""
+    """通过 ipify 查询当前代理出口 IP（兼容 IPv4 / IPv6）。"""
     px = normalize_proxy(proxy)
     s = cr.Session(
         impersonate=impersonate,
         proxies={"http": px, "https": px} if px else {"http": "", "https": ""},
+        curl_options=direct_curl_options(px),
         timeout=timeout,
     )
     s.trust_env = False
@@ -104,6 +108,7 @@ class MuseRegisterResult:
 
     def to_db_dict(self) -> dict:
         hatch_sess = self.session_token or ""
+        cookie_hdr = (self.cookie_header or "").strip() or (f"hatch_sess={hatch_sess}" if hatch_sess else "")
         return {
             "email": self.email,
             "password": "",
@@ -114,7 +119,7 @@ class MuseRegisterResult:
             "id_token": "",
             "device_id": self.device_id,
             "csrf_token": self.csrf_token,
-            "cookie_header": f"hatch_sess={hatch_sess}" if hatch_sess else "",
+            "cookie_header": cookie_hdr,
             "status": self.status,
             "stage": self.stage,
             "own_code": self.own_code,
@@ -181,6 +186,17 @@ class MuseFlow:
             last_name=self.last_name,
             date_of_birth=self.date_of_birth,
         )
+
+    def _sync_cookies(self, client: Optional[MuseClient]) -> None:
+        if client is None:
+            return
+        sess = client.session_cookie("hatch_sess")
+        if sess:
+            self.result.session_token = sess
+        cookie_fn = getattr(client, "cookie_header_string", None)
+        hdr = cookie_fn() if callable(cookie_fn) else ""
+        if hdr:
+            self.result.cookie_header = hdr
 
     def _phase(self, stage: str, msg: str = "") -> None:
         self.result.stage = stage
@@ -309,7 +325,7 @@ class MuseFlow:
             except MuseError as comp_exc:
                 if "403" in str(comp_exc) and self.resolve_ip:
                     try:
-                        ip_now = client.s.get("https://api.ipify.org", timeout=10).text.strip()
+                        ip_now = client.s.get("https://api64.ipify.org", timeout=10).text.strip()
                         if ip_now and self.result.ip and ip_now != self.result.ip:
                             logger.warning(f"       ⚠️ 检测到会话中途出口 IP 发生漂移: {self.result.ip} -> {ip_now}")
                         else:
@@ -330,7 +346,7 @@ class MuseFlow:
             self.result.registered = True
             self.result.account_id = str(uid)
             self.result.access_token = token
-            self.result.session_token = client.session_cookie("hatch_sess") or ""
+            self._sync_cookies(client)
             self.result.status = "registered_unactivated"
             logger.info(
                 f"       账号创建成功! account_id={uid}, "
@@ -360,7 +376,7 @@ class MuseFlow:
             stage = "session_bootstrap"
             self._phase(stage, "[8/10] 会话引导 session bootstrap & 解析动态披露...")
             onboarding = client.activate_session(token)
-            self.result.session_token = client.session_cookie("hatch_sess") or self.result.session_token
+            self._sync_cookies(client)
             self.result.resolved_destination = onboarding.get("resolved_destination") or ""
             self.result.disclosure_version = onboarding.get("disclosure_version") or ""
             logger.info(
@@ -372,7 +388,7 @@ class MuseFlow:
             stage = "accept_tos"
             self._phase(stage, "[9/10] 激活会话 POST /api/hatch/accept-tos...")
             client.accept_tos(onboarding)
-            self.result.session_token = client.session_cookie("hatch_sess") or self.result.session_token
+            self._sync_cookies(client)
 
             # ── [9] 唤醒 VM + stateful-sharing + 权限校验 ──
             stage = "wake"
@@ -393,7 +409,7 @@ class MuseFlow:
 
             # ── [10] 邀请码兑换与提取本号邀请码 ──
             self._handle_redemption(client)
-            self.result.session_token = client.session_cookie("hatch_sess") or self.result.session_token
+            self._sync_cookies(client)
             return self.result
 
         except MuseFlowError:
@@ -403,7 +419,7 @@ class MuseFlow:
             self.result.stage = stage
             self.result.last_error = text
             if client is not None:
-                self.result.session_token = client.session_cookie("hatch_sess") or self.result.session_token
+                self._sync_cookies(client)
 
             if "region_waitlist" in text:
                 self.result.status = "registered_waitlist"
@@ -429,7 +445,7 @@ class MuseFlow:
             self.result.stage = stage
             self.result.last_error = str(exc)
             if client is not None:
-                self.result.session_token = client.session_cookie("hatch_sess") or self.result.session_token
+                self._sync_cookies(client)
 
             if is_transport_exception(exc):
                 cat = "pre_send_network" if stage in FLOW_PRE_SEND_STAGES else "post_send_network"
@@ -494,10 +510,16 @@ class MuseFlow:
         for attempt in range(1, 6):
             code = self.claim_pool_code()
             if not code:
-                self.result.status = "registered_pending_redemption"
-                self.result.redeem_reason = "redemption_code_unavailable"
-                self.result.last_error = "redemption_code_unavailable"
-                logger.warning("[10/10] 邀请码池已无可用邀请码，跳过兑换（账号已保留，可稍后在结果页补兑）")
+                if self.result.is_live:
+                    self.result.status = "activated"
+                    self.result.own_code_status = "skipped"
+                    self.result.redeem_reason = "pool_empty_already_live"
+                    logger.info("[10/10] 邀请码池为空，但账号已存活 (is_live=True)，直接标记为 activated")
+                else:
+                    self.result.status = "registered_pending_redemption"
+                    self.result.redeem_reason = "redemption_code_unavailable"
+                    self.result.last_error = "redemption_code_unavailable"
+                    logger.warning("[10/10] 邀请码池已无可用邀请码，跳过兑换（账号已保留，可稍后在结果页补兑）")
                 return
 
             self._phase("redeem", f"[10/10] 从邀请码池取码兑换 ({attempt}): {code}...")
@@ -546,6 +568,22 @@ class MuseFlow:
         self.result.last_error = "pool_codes_exhausted_retries"
 
 
+def _invite_meta_fields(info: dict) -> dict:
+    """Trích xuất các trường tiến độ mời & phần thưởng token từ invite_info()."""
+    if not isinstance(info, dict) or not info.get("ok"):
+        return {}
+    return {
+        "invite_link": info.get("invite_link") or "",
+        "invite_state": info.get("invite_state") or "",
+        "max_uses": info.get("max_uses"),
+        "use_count": info.get("use_count"),
+        "uses_remaining": info.get("uses_remaining"),
+        "has_redeemed_invite_code": bool(info.get("has_redeemed_invite_code")),
+        "reward_title": info.get("reward_title") or "",
+        "reward_body": info.get("reward_body") or "",
+    }
+
+
 def check_account_live(
     cred: dict,
     *,
@@ -557,34 +595,81 @@ def check_account_live(
     """用已存 hatch_sess 检测账号存活/Hatch 权限，并可顺带取回 own_code。"""
     sess_val = (cred.get("session_token") or "").strip()
     if not sess_val:
-        return {"status": "no_session", "label": "无会话Cookie"}
+        return {"status": "no_session", "label": "Không có Cookie phiên"}
 
     client = MuseClient(proxy=proxy, impersonate=impersonate, lang=lang, timeout=45)
     try:
         client.set_session_cookie(sess_val)
         resp = client.invite()
         if resp.status_code == 200:
+            from musepy.client import _parse_invite_payload
             data = client._json(resp)
-            own = (
-                data.get("code")
-                or data.get("inviteCode")
-                or (cred.get("own_code") or "").strip()
-            )
+            info = _parse_invite_payload(data, status_code=200)
+            own = info.get("code") or (cred.get("own_code") or "").strip()
             if not own and fetch_own_code and cred.get("status") == "redeemed":
                 try:
-                    own = client.scratch_code() or ""
+                    info2 = client.invite_info(create_if_missing=True)
+                    if info2.get("ok"):
+                        info = info2
+                        own = info2.get("code") or ""
                 except Exception:
                     own = ""
             return {
                 "status": "live",
-                "label": "活号 (200)",
+                "label": "TK sống (200)",
                 "own_code": own or "",
+                "invite_info": _invite_meta_fields(info),
             }
         if resp.status_code == 401:
-            return {"status": "token_invalid", "label": "会话失效 (401)"}
+            return {"status": "token_invalid", "label": "Phiên hết hạn (401)"}
         if resp.status_code == 403:
-            return {"status": "forbidden", "label": "无Hatch权限 (403)"}
+            return {"status": "forbidden", "label": "Không quyền Hatch (403)"}
         return {"status": "error", "label": f"HTTP {resp.status_code}"}
+    finally:
+        client.close()
+
+
+def fetch_account_invite_info(
+    cred: dict,
+    *,
+    proxy: Optional[str] = None,
+    impersonate: str = "chrome142",
+    lang: str = "ja",
+    create_if_missing: bool = False,
+) -> dict:
+    """Kiểm tra & trích xuất thông tin mã mời, số lượt đã mời và reward token của 1 tài khoản."""
+    sess_val = (cred.get("session_token") or "").strip()
+    access_token = (cred.get("access_token") or "").strip()
+    if not sess_val and not access_token:
+        return {"ok": False, "status": "no_session", "reason": "no_session_cookie"}
+
+    client = MuseClient(proxy=proxy, impersonate=impersonate, lang=lang, timeout=45)
+    try:
+        if cred.get("cookie_header"):
+            client.set_cookie_header(cred.get("cookie_header") or "")
+        if sess_val:
+            client.set_session_cookie(sess_val)
+        info = client.invite_info(create_if_missing=create_if_missing) if sess_val else {"ok": False, "status_code": 401}
+        if not info.get("ok") and info.get("status_code") in (401, 403) and access_token:
+            onboarding = client.activate_session(access_token)
+            client.accept_tos(onboarding)
+            client.wake_vm()
+            client.stateful_sharing()
+            info = client.invite_info(create_if_missing=create_if_missing)
+        if not info.get("ok"):
+            sc = info.get("status_code") or 0
+            st = "token_invalid" if sc == 401 else ("forbidden" if sc == 403 else "error")
+            return {"ok": False, "status": st, "reason": f"http-{sc}", "status_code": sc}
+        new_sess = client.session_cookie("hatch_sess") or sess_val
+        new_cookie_hdr = client.cookie_header_string()
+        return {
+            "ok": True,
+            "status": "live",
+            "own_code": info.get("code") or "",
+            "session_token": new_sess,
+            "cookie_header": new_cookie_hdr,
+            "invite_info": _invite_meta_fields(info),
+        }
     finally:
         client.close()
 
@@ -608,6 +693,8 @@ def redeem_registered_account(
 
     client = MuseClient(proxy=proxy, impersonate=impersonate, lang=lang, timeout=60)
     try:
+        if cred.get("cookie_header"):
+            client.set_cookie_header(cred.get("cookie_header") or "")
         if sess_val:
             client.set_session_cookie(sess_val)
         cur_status = (cred.get("status") or "").strip()
@@ -619,15 +706,24 @@ def redeem_registered_account(
         client.stateful_sharing()
         ok, reason = client.redeem(code)
         own = ""
+        invite_meta = {}
         if ok or reason == "already_redeemed":
-            own = client.scratch_code() or ""
+            info = client.invite_info(create_if_missing=True)
+            if info.get("ok"):
+                own = info.get("code") or ""
+                invite_meta = _invite_meta_fields(info)
+            else:
+                own = client.scratch_code() or ""
         new_sess = client.session_cookie("hatch_sess") or sess_val
+        new_cookie_hdr = client.cookie_header_string()
         return {
             "ok": bool(ok or reason == "already_redeemed"),
             "reason": reason,
             "own_code": own,
             "vm_id": vm_id or "",
             "session_token": new_sess,
+            "cookie_header": new_cookie_hdr,
+            "invite_info": invite_meta,
         }
     finally:
         client.close()

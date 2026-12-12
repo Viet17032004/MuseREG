@@ -5,7 +5,10 @@ import { getStats } from '@/api/accounts'
 export const useStatsStore = defineStore('stats', () => {
   const stats = ref({ total: 0, available: 0, in_use: 0, done: 0, failed: 0 })
   const invites = ref({ total: 0, available: 0, exhausted: 0, invalid: 0, remaining_uses: 0 })
-  const registered = ref({ total: 0, redeemed: 0, activated: 0, waitlist: 0, own_codes: 0 })
+  const registered = ref({
+    total: 0, live_10: 0, unactivated_7: 0, checked_live: 0,
+    redeemed: 0, activated: 0, waitlist: 0, own_codes: 0,
+  })
   let timer = null
 
   async function refresh() {

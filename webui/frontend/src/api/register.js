@@ -7,14 +7,23 @@ export const listRuns = (limit = 50) => http.get('/api/runs', { params: { limit 
 export const listRegistered = (params) =>
   http.get('/api/registered', { params })
 
+export const listRegisteredEmails = (filter = 'all') =>
+  http.get('/api/registered/emails', { params: { filter } })
+
 export const getRegistered = (email) =>
   http.get(`/api/registered/${encodeURIComponent(email)}`)
 
-export const deleteRegistered = (email) =>
-  http.delete(`/api/registered/${encodeURIComponent(email)}`)
+export const deleteRegistered = (email, permanent = false) =>
+  http.delete(`/api/registered/${encodeURIComponent(email)}`, { params: { permanent } })
 
 export const bulkDeleteRegistered = (payload) =>
   http.post('/api/registered/bulk_delete', payload)
+
+export const restoreRegistered = (payload) =>
+  http.post('/api/registered/restore', payload)
+
+export const emptyRegisteredTrash = () =>
+  http.post('/api/registered/empty_trash')
 
 export { bulkDeleteAccounts } from './accounts'
 
@@ -32,3 +41,18 @@ export const autoPause = () => http.post('/api/auto/pause')
 export const autoResume = () => http.post('/api/auto/resume')
 export const autoStop = () => http.post('/api/auto/stop')
 export const autoStatus = () => http.get('/api/auto/status')
+export const nordRotateNow = (countries = 'TW,HK,NZ') =>
+  http.post('/api/nordvpn/rotate', { countries }, { timeout: 60000 })
+
+export const crossInviteInspect = (payload) =>
+  http.post('/api/cross_invite/inspect', payload, { timeout: 180000 })
+export const crossInviteStart = (payload) =>
+  http.post('/api/cross_invite/start', payload)
+export const crossInviteStop = () => http.post('/api/cross_invite/stop')
+export const crossInviteStatus = () => http.get('/api/cross_invite/status')
+
+export const getSystemVersion = () => http.get('/api/system/version')
+export const saveUpdateConfig = (payload) => http.post('/api/system/update/config', payload)
+export const checkSystemUpdate = () => http.get('/api/system/update/check', { timeout: 20000 })
+export const applySystemUpdate = (payload = { restart: true }) =>
+  http.post('/api/system/update/apply', payload, { timeout: 90000 })

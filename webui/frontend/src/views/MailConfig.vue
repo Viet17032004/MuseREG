@@ -20,7 +20,7 @@ const canTest = computed(() => !!current.value && !current.value.pooled)
 
 function phFor(f) {
   if (f.type === 'password' && saved.value[f.key] === '***') {
-    return '已设置（留空则不修改）'
+    return 'Đã thiết lập (bỏ trống nếu không đổi)'
   }
   return f.placeholder || ''
 }
@@ -64,14 +64,14 @@ async function save() {
       return !v && !(f.type === 'password' && saved.value[f.key] === '***')
     })
   if (missing.length) {
-    ElMessage.warning('还没填：' + missing.map((f) => f.label).join('、'))
+    ElMessage.warning('Chưa điền: ' + missing.map((f) => f.label).join(', '))
     return
   }
 
   saving.value = true
   try {
     await saveMailConfig(payload)
-    ElMessage.success('邮箱来源已保存')
+    ElMessage.success('Đã lưu cấu hình nguồn Email')
     await load()
   } catch (e) {
     ElMessage.error(e.message)
@@ -84,7 +84,7 @@ async function test() {
   testing.value = true
   try {
     const r = await testMail()
-    ElMessage.success(r.message || '连通正常')
+    ElMessage.success(r.message || 'Kết nối bình thường')
   } catch (e) {
     ElMessage.error(e.message)
   } finally {
@@ -100,14 +100,14 @@ load()
   <div class="page" v-loading="loading">
     <el-card shadow="never" style="max-width: 720px">
       <template #header>
-        <span class="section-title" style="margin: 0">邮箱来源配置</span>
+        <span class="section-title" style="margin: 0">Cấu hình nguồn Email</span>
       </template>
       <p class="hint">
-        <code>muse.ai</code> 注册走无密码邮箱 6 位验证码（OTP）认证。默认推荐使用 <b>iCloud 中转 / OTP 链接池</b>（直接联动本地 4173 工作台或 <code>otp-urls.txt</code>）。
+        Đăng ký <code>muse.ai</code> sử dụng xác thực mã OTP 6 chữ số không mật khẩu. Khuyên dùng mặc định <b>Kho link trung gian iCloud / OTP</b> (liên kết trực tiếp trạm 4173 cục bộ hoặc <code>otp-urls.txt</code>).
       </p>
 
       <el-form label-position="top">
-        <el-form-item label="当前启用的邮箱来源">
+        <el-form-item label="Nguồn Email đang bật">
           <el-radio-group v-model="source">
             <el-radio v-for="p in providers" :key="p.kind" :value="p.kind">
               {{ p.display_name }}
@@ -118,13 +118,13 @@ load()
         <el-form-item v-if="current">
           <div class="caps">
             <el-tag size="small" :type="current.pooled ? 'warning' : 'success'">
-              {{ current.pooled ? '号池型：从邮箱列表逐个领取' : '自建型：自动生成地址，无限量' }}
+              {{ current.pooled ? 'Dạng kho: lấy từng email từ danh sách' : 'Tự tạo: sinh địa chỉ tự động, không giới hạn' }}
             </el-tag>
             <el-tag size="small" :type="current.ephemeral ? 'success' : 'info'">
-              {{ current.ephemeral ? '每次新地址' : '固定邮箱地址' }}
+              {{ current.ephemeral ? 'Địa chỉ mới mỗi lần' : 'Địa chỉ cố định' }}
             </el-tag>
             <el-tag v-if="current.line_segments > 0" size="small" type="info">
-              导入格式 {{ current.line_segments }} 段
+              Định dạng nhập {{ current.line_segments }} phần
             </el-tag>
           </div>
         </el-form-item>
@@ -142,23 +142,23 @@ load()
         <el-alert
           v-if="current && !current.pooled && fields.length"
           type="warning" :closable="false" show-icon
-          title="自建邮箱需确保域名 catch-all 收件转发正常，能接收来自 muse.ai / meta.com 的验证码邮件。"
+          title="Email tự tạo cần đảm bảo tên miền catch-all chuyển tiếp bình thường để nhận thư OTP từ muse.ai / meta.com."
         />
 
         <el-alert
           v-if="current && current.pooled"
           type="info" :closable="false" show-icon
-          :title="`${current.display_name} 无需配置全局密钥，请前往「导入邮箱」页一键同步 4173 或粘贴邮箱列表。`"
+          :title="`${current.display_name} không cần cấu hình khóa toàn cục, hãy vào trang «Nhập Email» để đồng bộ 4173 hoặc dán danh sách.`"
         />
       </el-form>
     </el-card>
 
     <FooterToolbar>
       <template #left>
-        当前邮箱来源：{{ current?.display_name || source }}
+        Nguồn Email hiện tại: {{ current?.display_name || source }}
       </template>
-      <el-button v-if="canTest" :loading="testing" @click="test">测试连通性</el-button>
-      <el-button type="primary" :loading="saving" @click="save">保存配置</el-button>
+      <el-button v-if="canTest" :loading="testing" @click="test">Kiểm tra kết nối</el-button>
+      <el-button type="primary" :loading="saving" @click="save">Lưu cấu hình</el-button>
     </FooterToolbar>
   </div>
 </template>

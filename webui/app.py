@@ -30,8 +30,9 @@ from mail_providers import (  # noqa: E402
     list_providers,
 )
 
-from . import db, export_formats, registrar  # noqa: E402
+from . import db, export_formats, nordvpn, registrar, updater, zioproxy  # noqa: E402
 from .auto_loop import CONTROLLER as AUTO_LOOP  # noqa: E402
+from .cross_invite import CONTROLLER as CROSS_INVITE, inspect_accounts_invite  # noqa: E402
 
 try:
     _released = db.release_stale_in_use(stale_seconds=1800)
@@ -49,7 +50,7 @@ logger = logging.getLogger("webui")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
-app = FastAPI(title="Muse Register WebUI", docs_url=None, redoc_url=None)
+app = FastAPI(title="MuseReg WebUI", docs_url=None, redoc_url=None)
 
 
 # ════════════════════════ 请求模型 ════════════════════════
@@ -97,6 +98,12 @@ class AutoLoopStartReq(BaseModel):
     redeem_mode: str = "pool"         # "pool" | "none"
     auto_pool_own_code: bool = True
     stop_on_reject: bool = True
+    nordvpn_rotate: bool = False
+    nordvpn_countries: str = "TW,HK,NZ"
+
+
+class NordRotateReq(BaseModel):
+    countries: str = "TW,HK,NZ"
 
 
 class InviteImportReq(BaseModel):
@@ -140,23 +147,60 @@ class BulkResetReq(BaseModel):
 class ProxyTestReq(BaseModel):
     proxies: list[str]
     timeout: int = 8
-    test_url: str = "https://api.ipify.org?format=json"
+    test_url: str = "https://api64.ipify.org?format=json"
 
 
 class BulkDeleteRegisteredReq(BaseModel):
     emails: Optional[list[str]] = None
     all: bool = False
+    filter: str = "all"
+    permanent: bool = False
 
 
 class ExportRegisteredReq(BaseModel):
     format: str
     emails: Optional[list[str]] = None
     all: bool = False
+    filter: str = "all"
 
 
 class SaveMailConfigReq(BaseModel):
     model_config = {"extra": "allow"}
     mail_source: Optional[str] = None
+
+
+class CrossInviteInspectReq(BaseModel):
+    emails: list[str] = Field(default_factory=list)
+    raw_text: str = ""
+    proxy: str = ""
+    proxy_pool: str = ""
+    impersonate: str = "chrome142"
+    lang: str = "ja"
+    create_if_missing: bool = False
+    save_external: bool = False
+    auto_pool_own_code: bool = False
+
+
+class CrossInviteStartReq(BaseModel):
+    mode: str = "ring"                # "ring" | "target" | "pool"
+    emails: list[str] = Field(default_factory=list)
+    raw_text: str = ""
+    target_codes_text: str = ""
+    target_emails: list[str] = Field(default_factory=list)
+    target_raw_text: str = ""
+    seed_code: str = ""
+    proxy: str = ""
+    proxy_pool: str = ""
+    impersonate: str = "chrome142"
+    lang: str = "ja"
+    delay_seconds: float = 1.5
+    concurrency: int = 8
+    include_all_unredeemed: bool = False
+    auto_pool_own_code: bool = True
+    save_external: bool = True
+    nordvpn_rotate: bool = False
+    nordvpn_countries: str = "TW,HK,NZ"
+    max_per_ip: int = 40
 
 
 # ════════════════════════ 统计与健康检查 ════════════════════════
@@ -315,7 +359,7 @@ def api_proxy_test(req: ProxyTestReq):
     from http_client import create_http_session
 
     timeout = max(1, min(int(req.timeout or 8), 60))
-    test_url = (req.test_url or "https://api.ipify.org?format=json").strip()
+    test_url = (req.test_url or "https://api64.ipify.org?format=json").strip()
     proxies = [p.strip() for p in (req.proxies or []) if p and p.strip()]
     if not proxies:
         raise HTTPException(400, "proxies 不能为空")
@@ -459,6 +503,12 @@ def api_registered(limit: int = 20, offset: int = 0, filter: str = "all"):
     }
 
 
+@app.get("/api/registered/emails")
+def api_registered_emails(filter: str = "all"):
+    data = db.list_registered_emails(filter_rt=filter)
+    return {"ok": True, **data, "total": len(data["emails"])}
+
+
 @app.get("/api/registered/export/formats")
 def api_export_formats():
     return {"ok": True, "formats": export_formats.list_formats()}
@@ -471,7 +521,7 @@ def api_export_registered(req: ExportRegisteredReq):
         raise HTTPException(400, f"未知导出格式: {req.format}")
 
     if req.all:
-        rows = db.list_registered_full(limit=100000)
+        rows = db.list_registered_full(limit=100000, filter_rt=req.filter or "all")
     elif req.emails:
         rows = db.list_registered_by_emails(req.emails)
     else:
@@ -520,12 +570,14 @@ def api_check_live(req: CheckLiveReq):
             continue
 
         own = info.get("own_code") or ""
+        invite_meta = info.get("invite_info") or {}
         results[email] = info
         if info["status"] not in ("not_found", "no_session", "error"):
             db.update_live_check(
                 email,
                 {"status": info["status"], "label": info["label"], "checked_at": checked_at},
                 own_code=own,
+                invite_info=invite_meta,
             )
             if own and req.auto_pool_own_code:
                 r_imp = db.import_invite_codes([own], max_uses=30, source=f"check:{email}")
@@ -585,6 +637,7 @@ def api_redeem_registered(req: RedeemAccountReq):
                 own_code=own,
                 session_token=res.get("session_token") or "",
                 vm_id=res.get("vm_id") or "",
+                invite_info=res.get("invite_info"),
             )
             db.mark_done(email)
             if own:
@@ -614,21 +667,47 @@ def api_registered_one(email: str):
 
 
 @app.delete("/api/registered/{email}")
-def api_delete_registered(email: str):
-    if not db.delete_registered(email):
+def api_delete_registered(email: str, permanent: bool = False):
+    ok = db.delete_registered(email) if permanent else db.trash_registered(email)
+    if not ok:
         raise HTTPException(404, "not found")
-    return {"ok": True}
+    return {"ok": True, "permanent": permanent}
 
 
 @app.post("/api/registered/bulk_delete")
 def api_bulk_delete_registered(req: BulkDeleteRegisteredReq):
+    if req.permanent:
+        if req.all:
+            n = db.empty_trash() if req.filter == "trash" else db.delete_all_registered()
+            return {"ok": True, "deleted": n, "by": "all", "permanent": True}
+        if req.emails:
+            n = db.delete_registered_by_emails(req.emails)
+            return {"ok": True, "deleted": n, "by": "emails", "permanent": True}
+        raise HTTPException(400, "需要 emails 或 all=true")
     if req.all:
-        n = db.delete_all_registered()
-        return {"ok": True, "deleted": n, "by": "all"}
+        n = db.trash_registered_by_filter(req.filter or "all")
+        return {"ok": True, "deleted": n, "trashed": n, "by": "all", "permanent": False}
     if req.emails:
-        n = db.delete_registered_by_emails(req.emails)
-        return {"ok": True, "deleted": n, "by": "emails"}
+        n = db.trash_registered_by_emails(req.emails)
+        return {"ok": True, "deleted": n, "trashed": n, "by": "emails", "permanent": False}
     raise HTTPException(400, "需要 emails 或 all=true")
+
+
+@app.post("/api/registered/restore")
+def api_restore_registered(req: BulkDeleteRegisteredReq):
+    if req.all:
+        n = db.restore_all_registered()
+        return {"ok": True, "restored": n, "by": "all"}
+    if req.emails:
+        n = db.restore_registered_by_emails(req.emails)
+        return {"ok": True, "restored": n, "by": "emails"}
+    raise HTTPException(400, "需要 emails 或 all=true")
+
+
+@app.post("/api/registered/empty_trash")
+def api_empty_trash():
+    n = db.empty_trash()
+    return {"ok": True, "deleted": n}
 
 
 # ════════════════════════ 邮箱来源配置 ════════════════════════
@@ -722,6 +801,37 @@ def api_auto_status():
     return {"ok": True, **AUTO_LOOP.status()}
 
 
+@app.get("/api/nordvpn/status")
+def api_nordvpn_status():
+    info = nordvpn.get_exit_info()
+    countries = nordvpn.DEFAULT_COUNTRIES
+    return {
+        "ok": bool(info.get("ip")),
+        "exit": info,
+        "pool_counts": {cc: len(nordvpn.STATIC_NODES[cc]) for cc in countries},
+    }
+
+
+@app.post("/api/nordvpn/rotate")
+def api_nordvpn_rotate(req: NordRotateReq):
+    countries = nordvpn.parse_countries(req.countries)
+    try:
+        rotator = nordvpn.NordVPNRotator(countries, live_fetch=True)
+        cur = nordvpn.get_exit_info()
+        if cur.get("ip"):
+            rotator.state.ip = cur["ip"]
+        st = rotator.rotate_next()
+        return {
+            "ok": True,
+            "node": st.node,
+            "ip": st.ip,
+            "cc": st.cc,
+            "city": st.city,
+        }
+    except Exception as exc:
+        raise HTTPException(500, str(exc))
+
+
 @app.get("/api/auto/stream")
 async def api_auto_stream(request: Request):
     q = AUTO_LOOP.subscribe()
@@ -754,6 +864,255 @@ async def api_auto_stream(request: Request):
             "Connection": "keep-alive",
         },
     )
+
+
+class ZioConfigReq(BaseModel):
+    auto_rotate: Optional[bool] = None
+    wait_cooldown: Optional[bool] = None
+    token: Optional[str] = None
+    bindings: Optional[dict[str, str]] = None
+
+
+class ZioImportOpenReq(BaseModel):
+    keys_text: str
+    protocol: str = "http"
+
+
+class ZioRotateReq(BaseModel):
+    target_or_proxy: str
+    wait_cooldown: bool = True
+
+
+class ZioGbPackagesReq(BaseModel):
+    token: str = ""
+    state: str = "all"
+
+
+class ZioGbSubProxiesReq(BaseModel):
+    token: str = ""
+    uid: str
+    country_code: str = ""
+
+
+class ZioGbCreateSubReq(BaseModel):
+    token: str = ""
+    uid: str
+    country_code: str = "jp"
+    quantity: int = 5
+    city_code: str = "random"
+    protocol: str = "http"
+    stick_ip_minutes: int = 5
+
+
+@app.get("/api/zioproxy/config")
+def api_zio_get_config():
+    return {"ok": True, **zioproxy.get_config()}
+
+
+@app.post("/api/zioproxy/config")
+def api_zio_save_config(req: ZioConfigReq):
+    cfg = zioproxy.save_config(req.model_dump(exclude_none=True))
+    return {"ok": True, **cfg}
+
+
+@app.post("/api/zioproxy/import_open")
+def api_zio_import_open(req: ZioImportOpenReq):
+    lines = [
+        ln.strip()
+        for ln in (req.keys_text or "").splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    if not lines:
+        raise HTTPException(400, "Vui lòng nhập ít nhất 1 systemKey hoặc link ZiOProxy")
+
+    proxies = []
+    new_bindings = {}
+    errors = []
+    for idx, ln in enumerate(lines, start=1):
+        try:
+            res = zioproxy.fetch_open_proxy(ln, protocol=req.protocol)
+            px_line = res["proxy_line"]
+            proxies.append(px_line)
+            new_bindings[px_line] = res["rotate_target"]
+        except Exception as exc:
+            errors.append({"line": idx, "input": ln[:60], "error": str(exc)})
+
+    bindings = zioproxy.merge_bindings(new_bindings) if new_bindings else zioproxy.get_config()["bindings"]
+    return {
+        "ok": len(proxies) > 0,
+        "proxies": proxies,
+        "bindings": bindings,
+        "errors": errors,
+    }
+
+
+@app.post("/api/zioproxy/rotate")
+def api_zio_rotate(req: ZioRotateReq):
+    raw = (req.target_or_proxy or "").strip()
+    if not raw:
+        raise HTTPException(400, "Thiếu proxy hoặc key/URL cần đổi IP")
+    target = zioproxy.get_rotate_target(raw) or raw
+    try:
+        res = zioproxy.rotate_open_ip(target, wait_cooldown=req.wait_cooldown)
+        return res
+    except zioproxy.ZioProxyError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/zioproxy/gb/packages")
+def api_zio_gb_packages(req: ZioGbPackagesReq):
+    try:
+        if (req.token or "").strip() and req.token.strip() != "***":
+            zioproxy.save_config({"token": req.token.strip()})
+        return zioproxy.list_rotating_packages(req.token, state=req.state)
+    except zioproxy.ZioProxyError as exc:
+        raise HTTPException(exc.status_code or 400, str(exc))
+
+
+@app.post("/api/zioproxy/gb/sub_proxies")
+def api_zio_gb_sub_proxies(req: ZioGbSubProxiesReq):
+    try:
+        items = zioproxy.list_gb_sub_proxies(req.token, req.uid, country_code=req.country_code)
+        return {"ok": True, "items": items}
+    except zioproxy.ZioProxyError as exc:
+        raise HTTPException(exc.status_code or 400, str(exc))
+
+
+@app.post("/api/zioproxy/gb/create_sub_proxies")
+def api_zio_gb_create_sub_proxies(req: ZioGbCreateSubReq):
+    try:
+        items = zioproxy.create_gb_sub_proxies(
+            req.token,
+            req.uid,
+            country_code=req.country_code,
+            quantity=req.quantity,
+            protocol=req.protocol,
+            stick_ip_minutes=req.stick_ip_minutes,
+        )
+        return {"ok": True, "items": items}
+    except zioproxy.ZioProxyError as exc:
+        raise HTTPException(exc.status_code or 400, str(exc))
+
+
+# ════════════════════════ Mời nhau nhận thưởng Token ════════════════════════
+
+
+@app.post("/api/cross_invite/inspect")
+def api_cross_invite_inspect(req: CrossInviteInspectReq):
+    try:
+        return inspect_accounts_invite(**req.model_dump())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/cross_invite/start")
+def api_cross_invite_start(req: CrossInviteStartReq):
+    res = CROSS_INVITE.start(req.model_dump())
+    if not res.get("ok"):
+        raise HTTPException(400, res.get("error", "Không thể khởi chạy mời nhau"))
+    return res
+
+
+@app.post("/api/cross_invite/stop")
+def api_cross_invite_stop():
+    res = CROSS_INVITE.stop()
+    if not res.get("ok"):
+        raise HTTPException(400, res.get("error", "Không thể dừng"))
+    return res
+
+
+@app.get("/api/cross_invite/status")
+def api_cross_invite_status():
+    return {"ok": True, **CROSS_INVITE.snapshot()}
+
+
+@app.get("/api/cross_invite/stream")
+async def api_cross_invite_stream(request: Request):
+    q = CROSS_INVITE.subscribe()
+
+    async def gen():
+        loop = asyncio.get_event_loop()
+        try:
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    msg = await loop.run_in_executor(None, lambda: q.get(timeout=30))
+                except Exception:
+                    yield ": heartbeat\n\n"
+                    continue
+                if msg is None:
+                    break
+                kind = msg.get("kind", "state")
+                data = msg.get("data", {})
+                yield f"event: {kind}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+        finally:
+            CROSS_INVITE.unsubscribe(q)
+
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
+
+
+class UpdateConfigReq(BaseModel):
+    repo: str = ""
+    branch: str = "main"
+    token: Optional[str] = None
+
+
+class UpdateApplyReq(BaseModel):
+    restart: bool = True
+
+
+@app.get("/api/system/version")
+def api_system_version():
+    cfg = updater.get_update_config()
+    return {
+        "ok": True,
+        "version": updater.current_version(),
+        "sha": updater.current_sha(),
+        "supervisor": updater.has_supervisor(),
+        **cfg,
+    }
+
+
+@app.post("/api/system/update/config")
+def api_system_update_config(req: UpdateConfigReq):
+    try:
+        cfg = updater.save_update_config(req.repo, req.branch, req.token)
+        return {"ok": True, **cfg}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/system/update/check")
+def api_system_update_check():
+    return updater.check_for_updates()
+
+
+@app.post("/api/system/update/apply")
+def api_system_update_apply(req: UpdateApplyReq):
+    try:
+        res = updater.apply_update()
+    except Exception as exc:
+        raise HTTPException(500, str(exc))
+    will_restart = bool(req.restart and updater.has_supervisor())
+    if will_restart:
+        import os
+        import threading
+
+        def _exit_soon():
+            time.sleep(0.6)
+            os._exit(updater.RESTART_EXIT_CODE)
+
+        threading.Thread(target=_exit_soon, daemon=True).start()
+    return {**res, "will_restart": will_restart}
 
 
 # ════════════════════════ 静态资源 ════════════════════════

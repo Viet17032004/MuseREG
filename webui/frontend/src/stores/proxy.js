@@ -54,8 +54,11 @@ export const useProxyStore = defineStore('proxy', () => {
 export function isValidProxy(p) {
   const s = String(p || '').trim()
   if (!s) return false
-  if (/^((socks5h?|socks4|https?):\/\/)?[^:\s]+:\d+$/i.test(s)) return true
-  if (/^((socks5h?|socks4|https?):\/\/)?\S+@[^:\s]+:\d+$/i.test(s)) return true
+  if (/^((socks5h?|socks4|https?):\/\/)?(\S+@)?(\[[0-9a-fA-F:]+\]|[^:\s]+):\d+$/i.test(s)) return true
+  if (s.startsWith('[') && s.includes(']:')) {
+    const rest = s.slice(s.indexOf(']:') + 2).split(':')
+    if (rest.length === 3 && /^\d+$/.test(rest[0])) return true
+  }
   const parts = s.split(':')
   if (parts.length === 4 && /^\d+$/.test(parts[1])) return true
   return false
@@ -65,7 +68,12 @@ export function proxyScheme(p) {
   const s = String(p || '').trim()
   const m = /^(socks5h?|socks4|https?):\/\//i.exec(s)
   if (m) return m[1].toLowerCase()
+  if (s.startsWith('[') && s.includes(']:')) {
+    const rest = s.slice(s.indexOf(']:') + 2).split(':')
+    if (rest.length === 3 && /^\d+$/.test(rest[0])) return 'http (4 phần)'
+    return 'http (mặc định)'
+  }
   const parts = s.split(':')
-  if (parts.length === 4 && /^\d+$/.test(parts[1])) return 'http(四段认证)'
-  return 'http(默认)'
+  if (parts.length === 4 && /^\d+$/.test(parts[1])) return 'http (4 phần)'
+  return 'http (mặc định)'
 }

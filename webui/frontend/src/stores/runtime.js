@@ -8,9 +8,9 @@ const MAX_LOGS = 2500
 
 function classify(line) {
   const l = (line || '').toLowerCase()
-  if (l.includes('error') || l.includes('❌') || l.includes('失败') || l.includes('拒绝')) return 'err'
+  if (l.includes('error') || l.includes('❌') || l.includes('失败') || l.includes('拒绝') || l.includes('thất bại') || l.includes('từ chối') || l.includes('lỗi')) return 'err'
   if (l.includes('warning') || l.includes('warn') || l.includes('⚠️') || l.includes('waitlist')) return 'warn'
-  if (l.includes('✅') || l.includes('成功') || l.includes('完成') || l.includes('活号') || l.includes('✨')) return 'ok'
+  if (l.includes('✅') || l.includes('成功') || l.includes('完成') || l.includes('活号') || l.includes('✨') || l.includes('thành công') || l.includes('hoàn tất')) return 'ok'
   return ''
 }
 
@@ -66,8 +66,8 @@ export const useRuntimeStore = defineStore('runtime', () => {
               last_error: d.last_error || '',
             }
             addLog(
-              `✅ 注册完成: ${d.email} [状态=${d.status}]`
-              + (d.own_code ? ` 自有邀请码=${d.own_code}` : '')
+              `✅ Hoàn tất đăng ký: ${d.email} [Trạng thái=${d.status}]`
+              + (d.own_code ? ` Mã mời riêng=${d.own_code}` : '')
               + ` (hatch_sess=${d.session_token_len})`,
               'ok',
             )
@@ -81,11 +81,11 @@ export const useRuntimeStore = defineStore('runtime', () => {
               status: d.status,
             }
             addLog(
-              (d.registered ? '⚠️ 已注册但受限: ' : '❌ 错误: ') + d.message,
+              (d.registered ? '⚠️ Đã đăng ký nhưng bị giới hạn: ' : '❌ Lỗi: ') + d.message,
               d.registered ? 'warn' : 'err',
             )
           } else if (d.kind === 'phase') {
-            addLog(`[阶段 ${d.phase}] ${d.message || d.email}`, 'evt')
+            addLog(`[Bước ${d.phase}] ${d.message || d.email}`, 'evt')
           }
         } catch (_) {}
       },
@@ -113,17 +113,17 @@ export const useRuntimeStore = defineStore('runtime', () => {
       run_started: (e) => {
         try {
           const d = JSON.parse(e.data)
-          addLog(`[W${d.worker_id}] 启动注册 ${d.email} (代理=${d.proxy})`, 'evt')
+          addLog(`[W${d.worker_id}] Bắt đầu đăng ký ${d.email} (Proxy=${d.proxy})`, 'evt')
           streamRun(d.run_id)
         } catch (_) {}
       },
       run_finished: (e) => {
         try {
           const d = JSON.parse(e.data)
-          let tag = '[失败]'
+          let tag = '[Thất bại]'
           let level = 'err'
-          if (d.ok) { tag = '[成功]'; level = 'ok' }
-          else if (d.category === 'region_waitlist') { tag = '[地区受限保留]'; level = 'warn' }
+          if (d.ok) { tag = '[Thành công]'; level = 'ok' }
+          else if (d.category === 'region_waitlist') { tag = '[Giới hạn vùng - đã lưu]'; level = 'warn' }
           addLog(`[W${d.worker_id}] ${tag} ${d.email}`, level)
           useStatsStore().refresh()
           bumpData()
@@ -132,7 +132,7 @@ export const useRuntimeStore = defineStore('runtime', () => {
       circuit_break: (e) => {
         try {
           const d = JSON.parse(e.data)
-          addLog(`[批量暂停] ${d.reason}`, 'warn')
+          addLog(`[Tạm dừng lô] ${d.reason}`, 'warn')
           banner.value = d.reason
         } catch (_) {}
       },

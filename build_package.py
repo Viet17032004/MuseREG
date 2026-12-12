@@ -15,6 +15,7 @@ EXCLUDE_DIRS = {
     "__pycache__",
     ".pytest_cache",
     "node_modules",
+    "build",
     "dist",
     "outputs",
     "logs",

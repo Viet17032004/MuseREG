@@ -82,5 +82,6 @@ secrets.json
 proxies*.txt
 codes*.txt
 .update_meta.json
+build/
 dist/
 *.zip

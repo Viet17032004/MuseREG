@@ -25,10 +25,13 @@ if sys.platform.startswith("win"):
     except Exception:
         pass
 
-ROOT = Path(__file__).resolve().parent
+IS_FROZEN = getattr(sys, "frozen", False)
+ROOT = Path(sys.executable).resolve().parent if IS_FROZEN else Path(__file__).resolve().parent
 
 
 def _ensure_dependencies():
+    if IS_FROZEN:
+        return
     missing = []
     for mod in ("fastapi", "uvicorn", "pydantic", "httpx", "curl_cffi"):
         try:
@@ -46,7 +49,8 @@ def _ensure_dependencies():
 
 def _maybe_auto_update_on_boot(force_check: bool = False) -> None:
     try:
-        sys.path.insert(0, str(ROOT))
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
         from webui import db, updater
         db.init_db()
         cfg = updater.get_update_config()
@@ -63,14 +67,14 @@ def _maybe_auto_update_on_boot(force_check: bool = False) -> None:
 
 def _run_supervisor(args) -> int:
     import subprocess
-    child_cmd = [
-        sys.executable, str(Path(__file__).resolve()),
-        "--host", args.host,
-        "--port", str(args.port),
-    ]
+    if IS_FROZEN:
+        child_cmd = [sys.executable, "--worker"]
+    else:
+        child_cmd = [sys.executable, str(Path(__file__).resolve())]
+    child_cmd += ["--host", args.host, "--port", str(args.port)]
     if args.no_browser:
         child_cmd.append("--no-browser")
-    if args.reload:
+    if args.reload and not IS_FROZEN:
         child_cmd.append("--reload")
     env = dict(os.environ)
     env["REGMUSE_SUPERVISOR"] = "1"
@@ -99,23 +103,32 @@ def main():
     ap.add_argument("--reload", action="store_true", help="开发模式 (代码改动自动重启)")
     ap.add_argument("--supervisor", action="store_true", help="Giám sát và tự khởi động lại khi cập nhật")
     ap.add_argument("--auto-update", action="store_true", help="Tự kiểm tra và cập nhật trước khi khởi động")
+    ap.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
 
     _ensure_dependencies()
+
+    # Compiled MuseReg.exe automatically boots in supervisor mode unless invoked as --worker
+    if IS_FROZEN and not args.worker:
+        args.supervisor = True
+        args.auto_update = True
 
     if args.supervisor:
         raise SystemExit(_run_supervisor(args))
 
     os.environ["REGMUSE_HOST"] = args.host
     os.environ["REGMUSE_PORT"] = str(args.port)
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+
     _maybe_auto_update_on_boot(force_check=args.auto_update)
 
-    sys.path.insert(0, str(ROOT))
+    import importlib
     import uvicorn
 
     url = f"http://{args.host if args.host != '0.0.0.0' else '127.0.0.1'}:{args.port}/"
-    print(f"\n🔔 MuseReg WebUI đang khởi động...")
-    print(f"   访问: {url}\n")
+    print(f"\n[*] MuseReg WebUI dang khoi dong tai {url}")
+    print("    (Giu cua so nay mo trong khi dung tool; dong cua so de tat WebUI)\n")
 
     if not args.no_browser:
         try:
@@ -123,13 +136,22 @@ def main():
         except Exception:
             pass
 
-    uvicorn.run(
-        "webui.app:app",
-        host=args.host,
-        port=args.port,
-        reload=args.reload,
-        log_level="info",
-    )
+    if args.reload and not IS_FROZEN:
+        uvicorn.run(
+            "webui.app:app",
+            host=args.host,
+            port=args.port,
+            reload=True,
+            log_level="info",
+        )
+    else:
+        app_obj = importlib.import_module("webui.app").app
+        uvicorn.run(
+            app_obj,
+            host=args.host,
+            port=args.port,
+            log_level="info",
+        )
 
 
 if __name__ == "__main__":

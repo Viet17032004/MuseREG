@@ -36,10 +36,12 @@ _PROTECTED_DIRS = {
     "env",
     "ENV",
     ".git",
+    "_internal",
     "__pycache__",
     ".pytest_cache",
     "node_modules",
     "dist",
+    "build",
     "outputs",
 }
 
@@ -53,9 +55,10 @@ _PROTECTED_FILES = {
     ".env",
     ".env.local",
     ".update_meta.json",
+    "MuseReg.exe",
 }
 
-_PROTECTED_SUFFIXES = (".db", ".db.bak", ".db.backup", ".sqlite", ".sqlite3", ".log")
+_PROTECTED_SUFFIXES = (".db", ".db.bak", ".db.backup", ".sqlite", ".sqlite3", ".log", ".exe", ".dll", ".pyd")
 _PROTECTED_REL_PREFIXES = ("webui/logs/", "webui/webui.db", "webui/frontend/node_modules/")
 _GH_SLUG_RE = re.compile(
     r"^(?:https?://github\.com/|git@github\.com:)?([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git|/.*)?$"
@@ -384,26 +387,38 @@ def schedule_self_restart(delay_s: float = 0.6) -> None:
         if has_supervisor():
             os._exit(RESTART_EXIT_CODE)
             return
-        # No supervisor wrapper: spawn a detached helper that waits briefly then starts --supervisor
-        helper_code = (
-            "import subprocess, sys, time; "
-            "time.sleep(1.5); "
-            "subprocess.Popen([sys.executable, 'start_webui.py', '--host', %r, '--port', %r, '--no-browser', '--supervisor'], cwd=%r)"
-            % (host, str(port), str(ROOT))
-        )
         flags = (
             getattr(subprocess, "DETACHED_PROCESS", 0)
             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             | getattr(subprocess, "CREATE_NO_WINDOW", 0)
         )
         try:
-            subprocess.Popen(
-                [sys.executable, "-c", helper_code],
-                cwd=str(ROOT),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=flags,
-            )
+            if getattr(sys, "frozen", False):
+                cmd_str = (
+                    f'ping 127.0.0.1 -n 3 >nul && "{sys.executable}" '
+                    f'--host {host} --port {port} --no-browser'
+                )
+                subprocess.Popen(
+                    ["cmd", "/c", cmd_str],
+                    cwd=str(ROOT),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=flags,
+                )
+            else:
+                helper_code = (
+                    "import subprocess, sys, time; "
+                    "time.sleep(1.5); "
+                    "subprocess.Popen([sys.executable, 'start_webui.py', '--host', %r, '--port', %r, '--no-browser', '--supervisor'], cwd=%r)"
+                    % (host, str(port), str(ROOT))
+                )
+                subprocess.Popen(
+                    [sys.executable, "-c", helper_code],
+                    cwd=str(ROOT),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=flags,
+                )
         except Exception:
             pass
         os._exit(0)

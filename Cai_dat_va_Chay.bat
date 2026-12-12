@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-title RegMuse - Cai dat & Khoi dong WebUI
+title RegMuse - Cai dat va Khoi dong WebUI
 cd /d "%~dp0"
 
 echo ========================================================

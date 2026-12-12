@@ -89,6 +89,42 @@ def _node_sort_key(item: dict) -> tuple[int, int, int, str]:
     return (tier, -num, load, item.get("name") or "")
 
 
+def _direct_http_get(url: str, *, timeout: float = 4.0):
+    """Fetch a URL directly without Windows proxy env, preferring curl_cffi + DoH 1.1.1.1.
+
+    Under NordVPN Split Tunneling on Windows, stdlib/httpx system DNS frequently
+    stalls or raises ``getaddrinfo failed``. Routing through ``curl_cffi`` with
+    IPv4 + DoH (``1.1.1.1/dns-query``) bypasses OS DNS completely.
+    """
+    try:
+        from curl_cffi import requests as curl_requests
+        from musepy.client import direct_curl_options
+
+        with curl_requests.Session(
+            trust_env=False,
+            timeout=timeout,
+            curl_options=direct_curl_options(None),
+        ) as sess:
+            return sess.get(url, timeout=timeout)
+    except ImportError:
+        with httpx.Client(trust_env=False, timeout=timeout) as sess:
+            return sess.get(url)
+
+
+def _parse_cf_trace(text: str) -> tuple[str, str]:
+    """Parse `ip=` and `loc=` fields from Cloudflare `/cdn-cgi/trace` output."""
+    ip = ""
+    cc = ""
+    for line in (text or "").splitlines():
+        if line.startswith("ip="):
+            ip = line[3:].strip()
+        elif line.startswith("loc="):
+            cand = line[4:].strip().upper()
+            if len(cand) == 2 and cand.isalpha() and cand not in ("XX", "T1"):
+                cc = cand
+    return ip, cc
+
+
 def fetch_online_nodes(
     countries: Iterable[str] = DEFAULT_COUNTRIES,
     *,
@@ -97,46 +133,56 @@ def fetch_online_nodes(
     """Fetch online single-hop NordVPN servers sorted by load per country, with static fallback."""
     codes = parse_countries(countries)
     nodes: list[dict] = []
-    with httpx.Client(trust_env=False, timeout=timeout) as sess:
-        for cc in codes:
-            cid = COUNTRY_IDS.get(cc)
-            fetched: list[dict] = []
-            if cid is not None:
-                try:
-                    url = f"https://api.nordvpn.com/v1/servers?filters[country_id]={cid}&limit=500"
-                    resp = sess.get(url)
-                    if resp.status_code == 200:
-                        data = resp.json() or []
-                        for srv in data:
-                            name = (srv.get("name") or "").strip()
-                            # Skip double-VPN/cross-border names like "Hong Kong - Taiwan#3"
-                            if (
-                                srv.get("status") == "online"
-                                and name
-                                and " - " not in name
-                                and "#" in name
-                            ):
-                                fetched.append({
-                                    "name": name,
-                                    "cc": cc,
-                                    "station": srv.get("station") or "",
-                                    "load": int(srv.get("load") or 50),
-                                })
-                except Exception as exc:
-                    logger.warning(f"[nordvpn] Lỗi lấy danh sách server {cc}: {exc}")
+    for cc in codes:
+        cid = COUNTRY_IDS.get(cc)
+        fetched: list[dict] = []
+        if cid is not None:
+            try:
+                url = f"https://api.nordvpn.com/v1/servers?filters[country_id]={cid}&limit=500"
+                resp = _direct_http_get(url, timeout=timeout)
+                if resp.status_code == 200:
+                    data = resp.json() or []
+                    for srv in data:
+                        name = (srv.get("name") or "").strip()
+                        # Skip double-VPN/cross-border names like "Hong Kong - Taiwan#3"
+                        if (
+                            srv.get("status") == "online"
+                            and name
+                            and " - " not in name
+                            and "#" in name
+                        ):
+                            fetched.append({
+                                "name": name,
+                                "cc": cc,
+                                "station": srv.get("station") or "",
+                                "load": int(srv.get("load") or 50),
+                            })
+            except Exception as exc:
+                logger.warning(f"[nordvpn] Lỗi lấy danh sách server {cc}: {exc}")
 
-            if fetched:
-                fetched.sort(key=_node_sort_key)
-                nodes.extend(fetched)
-            else:
-                for name in STATIC_NODES.get(cc, []):
-                    nodes.append({"name": name, "cc": cc, "station": "", "load": 50})
+        if fetched:
+            fetched.sort(key=_node_sort_key)
+            nodes.extend(fetched)
+        else:
+            for name in STATIC_NODES.get(cc, []):
+                nodes.append({"name": name, "cc": cc, "station": "", "load": 50})
     return nodes
 
 
 def get_exit_info(timeout: float = 4.0, *, fast: bool = False) -> dict:
     """Query current outbound IP + country metadata from the active Python route."""
     req_timeout = min(timeout, 2.0) if fast else timeout
+
+    # 1.1.1.1 requires zero DNS lookup and has no VPN exit rate-limits.
+    try:
+        tr = _direct_http_get("https://1.1.1.1/cdn-cgi/trace", timeout=req_timeout)
+        if tr.status_code == 200:
+            ip, cc = _parse_cf_trace(tr.text or "")
+            if ip and cc:
+                return {"ip": ip, "cc": cc, "city": ""}
+    except Exception:
+        pass
+
     endpoints = (
         ("https://ipinfo.io/json", "ip", "country", "city"),
         ("http://ip-api.com/json", "query", "countryCode", "city"),
@@ -145,54 +191,53 @@ def get_exit_info(timeout: float = 4.0, *, fast: bool = False) -> dict:
         ("http://ip-api.com/json", "query", "countryCode", "city"),
         ("https://ipwho.is/", "ip", "country_code", "city"),
     )
-    with httpx.Client(trust_env=False, timeout=req_timeout) as sess:
-        for direct_url, ip_key, cc_key, city_key in endpoints:
-            try:
-                r = sess.get(direct_url)
-                if r.status_code == 200:
-                    data = r.json() or {}
-                    ip = str(data.get(ip_key) or "").strip()
-                    cc = str(data.get(cc_key) or "").upper()
-                    if ip and cc:
-                        return {"ip": ip, "cc": cc, "city": str(data.get(city_key) or "")}
-            except Exception:
-                continue
+    for direct_url, ip_key, cc_key, city_key in endpoints:
+        try:
+            r = _direct_http_get(direct_url, timeout=req_timeout)
+            if r.status_code == 200:
+                data = r.json() or {}
+                ip = str(data.get(ip_key) or "").strip()
+                cc = str(data.get(cc_key) or "").upper()
+                if ip and cc:
+                    return {"ip": ip, "cc": cc, "city": str(data.get(city_key) or "")}
+        except Exception:
+            continue
 
-        if fast:
-            return {"ip": "", "cc": "", "city": ""}
+    if fast:
+        return {"ip": "", "cc": "", "city": ""}
 
-        ip = ""
-        for ip_url in ("https://api.ipify.org", "https://ifconfig.me/ip", "https://icanhazip.com"):
-            try:
-                r = sess.get(ip_url)
-                cand = (r.text or "").strip() if r.status_code == 200 else ""
-                if cand and (cand.count(".") == 3 or ":" in cand) and len(cand) <= 64:
-                    ip = cand
-                    break
-            except Exception:
-                continue
-        if not ip:
-            return {"ip": "", "cc": "", "city": ""}
+    ip = ""
+    for ip_url in ("https://api.ipify.org", "https://ifconfig.me/ip", "https://icanhazip.com"):
+        try:
+            r = _direct_http_get(ip_url, timeout=req_timeout)
+            cand = (r.text or "").strip() if r.status_code == 200 else ""
+            if cand and (cand.count(".") == 3 or ":" in cand) and len(cand) <= 64:
+                ip = cand
+                break
+        except Exception:
+            continue
+    if not ip:
+        return {"ip": "", "cc": "", "city": ""}
 
-        for geo_url, cc_key, city_key in (
-            (f"https://ipinfo.io/{ip}/json", "country", "city"),
-            (f"http://ip-api.com/json/{ip}", "countryCode", "city"),
-            (f"https://ipwho.is/{ip}", "country_code", "city"),
-        ):
-            try:
-                gr = sess.get(geo_url)
-                if gr.status_code == 200:
-                    data = gr.json() or {}
-                    cc = str(data.get(cc_key) or "").upper()
-                    if cc:
-                        return {
-                            "ip": ip,
-                            "cc": cc,
-                            "city": str(data.get(city_key) or ""),
-                        }
-            except Exception:
-                continue
-        return {"ip": ip, "cc": "", "city": ""}
+    for geo_url, cc_key, city_key in (
+        (f"https://ipinfo.io/{ip}/json", "country", "city"),
+        (f"http://ip-api.com/json/{ip}", "countryCode", "city"),
+        (f"https://ipwho.is/{ip}", "country_code", "city"),
+    ):
+        try:
+            gr = _direct_http_get(geo_url, timeout=req_timeout)
+            if gr.status_code == 200:
+                data = gr.json() or {}
+                cc = str(data.get(cc_key) or "").upper()
+                if cc:
+                    return {
+                        "ip": ip,
+                        "cc": cc,
+                        "city": str(data.get(city_key) or ""),
+                    }
+        except Exception:
+            continue
+    return {"ip": ip, "cc": "", "city": ""}
 
 
 def _sleep_interruptible(seconds: float, stop_event: Optional[threading.Event]) -> bool:

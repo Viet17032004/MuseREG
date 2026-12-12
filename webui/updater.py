@@ -112,12 +112,24 @@ def _git_output(*args: str) -> str:
         return ""
 
 
+def _read_build_sha() -> str:
+    try:
+        bf = ROOT / "BUILD_INFO.json"
+        if bf.exists():
+            return str((json.loads(bf.read_text(encoding="utf-8")) or {}).get("sha") or "")[:12]
+    except Exception:
+        pass
+    return ""
+
+
 def current_sha() -> str:
     meta_sha = (_read_meta().get("sha") or "").strip()
     if meta_sha:
         return meta_sha[:12]
     git_sha = _git_output("rev-parse", "--short=12", "HEAD")
-    return git_sha
+    if git_sha:
+        return git_sha
+    return _read_build_sha()
 
 
 def parse_github_repo(raw: str) -> Optional[tuple[str, str]]:
@@ -248,7 +260,7 @@ def check_for_updates(timeout: float = 12.0) -> dict:
     ver_newer = bool(remote_ver and _parse_ver_tuple(remote_ver) > _parse_ver_tuple(cur_ver))
     sha_changed = bool(remote_sha and cur_sha and remote_sha != cur_sha)
     first_bind_sha = bool(remote_sha and not cur_sha)
-    update_available = ver_newer or sha_changed or (first_bind_sha and not remote_ver)
+    update_available = ver_newer or sha_changed or first_bind_sha
 
     return {
         "ok": True,

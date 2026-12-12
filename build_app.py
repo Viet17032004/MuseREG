@@ -200,6 +200,17 @@ def build() -> Path:
 
     print("[2/3] Copying live updateable app code & prebuilt WebUI assets...")
     copied = copy_live_app_tree(app_dir)
+    try:
+        import json
+        sha = subprocess.check_output(
+            ["git", "rev-parse", "--short=12", "HEAD"], cwd=str(ROOT), stderr=subprocess.DEVNULL
+        ).decode("utf-8", errors="ignore").strip()
+        if sha:
+            (app_dir / "BUILD_INFO.json").write_text(
+                json.dumps({"version": ver, "sha": sha}, indent=2), encoding="utf-8"
+            )
+    except Exception:
+        pass
 
     DIST_DIR.mkdir(parents=True, exist_ok=True)
     out_zip = DIST_DIR / f"MuseReg-Win64-App-v{ver}.zip"

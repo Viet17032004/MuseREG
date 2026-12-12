@@ -65,6 +65,16 @@ def build_zip(out_dir: Path | None = None) -> Path:
             arcname = Path("RegMuse") / p.relative_to(ROOT)
             zf.write(p, arcname.as_posix())
             count += 1
+        try:
+            import json, subprocess
+            sha = subprocess.check_output(
+                ["git", "rev-parse", "--short=12", "HEAD"], cwd=str(ROOT), stderr=subprocess.DEVNULL
+            ).decode("utf-8", errors="ignore").strip()
+            if sha:
+                zf.writestr("RegMuse/BUILD_INFO.json", json.dumps({"version": ver, "sha": sha}, indent=2))
+                count += 1
+        except Exception:
+            pass
 
     print(f"[OK] Built {out_zip} ({count} files, {out_zip.stat().st_size / 1024:.1f} KB)")
     return out_zip

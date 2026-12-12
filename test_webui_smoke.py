@@ -577,6 +577,7 @@ def test_nordvpn_rotator_and_autoloop_mock():
     import time as _time
     from webui import auto_loop, db, nordvpn
 
+    assert nordvpn.COUNTRY_IDS == {"TW": 211, "HK": 97, "NZ": 156}
     assert nordvpn.parse_countries("nz, TW, invalid, hk") == ["NZ", "TW", "HK"]
     rot = nordvpn.NordVPNRotator(
         ["TW", "NZ"],

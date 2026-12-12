@@ -26,8 +26,8 @@ DEFAULT_COUNTRIES: tuple[str, ...] = ("TW", "HK", "NZ")
 # NordVPN country IDs from https://api.nordvpn.com/v1/servers/countries
 COUNTRY_IDS: dict[str, int] = {
     "TW": 211,
-    "HK": 96,
-    "NZ": 157,
+    "HK": 97,
+    "NZ": 156,
 }
 
 # Verified single-hop server names per country (offline fallback if API lookup fails).

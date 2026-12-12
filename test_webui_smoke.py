@@ -355,6 +355,26 @@ def test_db_and_fastapi_routes():
                 assert (dst / "VERSION").read_text(encoding="utf-8") == "9.9.9"
                 assert (dst / "webui" / "webui.db").read_text(encoding="utf-8") == "KEEP_MY_DATA"
 
+            # Đảm bảo không báo "update_available" khi bản cục bộ có VERSION cao hơn remote
+            class _MockResp:
+                def __init__(self, status_code, json_data=None, text=""):
+                    self.status_code = status_code
+                    self._json = json_data
+                    self.text = text
+                def json(self):
+                    return self._json
+            class _MockHttp:
+                def __init__(self, *a, **kw): pass
+                def __enter__(self): return self
+                def __exit__(self, *a): pass
+                def get(self, url, **kw):
+                    if "/commits/" in url:
+                        return _MockResp(200, {"sha": "oldsha123456", "commit": {"message": "old"}})
+                    return _MockResp(200, text="2.0.0\n")
+            with patch("webui.updater.httpx.Client", _MockHttp):
+                chk_down = updater.check_for_updates()
+                assert chk_down["ok"] is True and chk_down["update_available"] is False, chk_down
+
             print("[PASS] db_and_fastapi_routes")
         finally:
             db.close_connections()

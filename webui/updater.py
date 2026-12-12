@@ -257,10 +257,13 @@ def check_for_updates(timeout: float = 12.0) -> dict:
         if r_ver.status_code == 200:
             remote_ver = (r_ver.text or "").strip().splitlines()[0][:32]
 
-    ver_newer = bool(remote_ver and _parse_ver_tuple(remote_ver) > _parse_ver_tuple(cur_ver))
+    cur_t = _parse_ver_tuple(cur_ver)
+    rem_t = _parse_ver_tuple(remote_ver) if remote_ver else ()
+    ver_newer = bool(rem_t and rem_t > cur_t)
+    ver_older = bool(rem_t and rem_t < cur_t)
     sha_changed = bool(remote_sha and cur_sha and remote_sha != cur_sha)
     first_bind_sha = bool(remote_sha and not cur_sha)
-    update_available = ver_newer or sha_changed or first_bind_sha
+    update_available = ver_newer or (not ver_older and (sha_changed or first_bind_sha))
 
     return {
         "ok": True,

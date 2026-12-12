@@ -129,15 +129,34 @@ def init_db():
         );
 
         CREATE INDEX IF NOT EXISTS idx_invite_status ON invite_codes(status);
+
+        CREATE TABLE IF NOT EXISTS nord_history (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            node            TEXT,
+            ip              TEXT,
+            cc              TEXT,
+            city            TEXT,
+            reason          TEXT,
+            ok_count        INTEGER NOT NULL DEFAULT 0,
+            fail_count      INTEGER NOT NULL DEFAULT 0,
+            waitlist_count  INTEGER NOT NULL DEFAULT 0,
+            last_error      TEXT,
+            started_at      REAL,
+            updated_at      REAL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_nord_history_started ON nord_history(started_at);
     """)
     con.commit()
 
     # 增量列迁移（兼容存量空库或旧库）
     run_cols = {r[1] for r in con.execute("PRAGMA table_info(runs)").fetchall()}
-    for col in ("error_category", "stage"):
+    for col in ("error_category", "stage", "ip", "cc", "node"):
         if col not in run_cols:
             con.execute(f"ALTER TABLE runs ADD COLUMN {col} TEXT")
             con.commit()
+    con.execute("CREATE INDEX IF NOT EXISTS idx_runs_ip ON runs(ip)")
+    con.commit()
 
     acc_cols = {r[1] for r in con.execute("PRAGMA table_info(outlook_accounts)").fetchall()}
     if "kind" not in acc_cols:
@@ -1216,20 +1235,259 @@ def finish_run(
     category: str = "",
     stage: str = "",
     email: str = "",
+    ip: str = "",
+    cc: str = "",
+    node: str = "",
 ) -> None:
     with _lock:
         con = _conn()
+        ip_v = (ip or "").strip() or None
+        cc_v = (cc or "").strip().upper() or None
+        node_v = (node or "").strip() or None
         if email:
             con.execute(
-                "UPDATE runs SET email=?, status=?, stage=?, finished_at=?, error=?, error_category=? WHERE run_id=?",
-                (email.lower(), status, stage or None, time.time(), (error or "")[:500], category or None, run_id),
+                "UPDATE runs SET email=?, status=?, stage=?, finished_at=?, error=?, error_category=?, "
+                "ip=coalesce(?, ip), cc=coalesce(?, cc), node=coalesce(?, node) WHERE run_id=?",
+                (
+                    email.lower(), status, stage or None, time.time(),
+                    (error or "")[:500], category or None, ip_v, cc_v, node_v, run_id,
+                ),
             )
         else:
             con.execute(
-                "UPDATE runs SET status=?, stage=?, finished_at=?, error=?, error_category=? WHERE run_id=?",
-                (status, stage or None, time.time(), (error or "")[:500], category or None, run_id),
+                "UPDATE runs SET status=?, stage=?, finished_at=?, error=?, error_category=?, "
+                "ip=coalesce(?, ip), cc=coalesce(?, cc), node=coalesce(?, node) WHERE run_id=?",
+                (
+                    status, stage or None, time.time(),
+                    (error or "")[:500], category or None, ip_v, cc_v, node_v, run_id,
+                ),
             )
         con.commit()
+
+
+def record_run_ip(run_id: str, ip: str = "", cc: str = "", node: str = "") -> None:
+    ip_v = (ip or "").strip()
+    cc_v = (cc or "").strip().upper()
+    node_v = (node or "").strip()
+    if not (ip_v or cc_v or node_v):
+        return
+    with _lock:
+        con = _conn()
+        con.execute(
+            "UPDATE runs SET ip=coalesce(NULLIF(?, ''), ip), cc=coalesce(NULLIF(?, ''), cc), "
+            "node=coalesce(NULLIF(?, ''), node) WHERE run_id=?",
+            (ip_v, cc_v, node_v, run_id),
+        )
+        con.commit()
+
+
+def log_nord_switch(node: str, ip: str, cc: str, city: str = "", reason: str = "") -> int:
+    now = time.time()
+    with _lock:
+        con = _conn()
+        cur = con.execute(
+            "INSERT INTO nord_history(node, ip, cc, city, reason, ok_count, fail_count, waitlist_count, started_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?, ?)",
+            ((node or "").strip(), (ip or "").strip(), (cc or "").strip().upper(), (city or "").strip(), (reason or "")[:240], now, now),
+        )
+        con.commit()
+        return int(cur.lastrowid or 0)
+
+
+def bump_nord_history(hist_id: int, outcome: str, error: str = "") -> None:
+    if not hist_id:
+        return
+    col = "ok_count"
+    if outcome == "waitlist":
+        col = "waitlist_count"
+    elif outcome != "ok":
+        col = "fail_count"
+    with _lock:
+        con = _conn()
+        if error and outcome != "ok":
+            con.execute(
+                f"UPDATE nord_history SET {col}={col}+1, last_error=?, updated_at=? WHERE id=?",
+                (error[:240], time.time(), hist_id),
+            )
+        else:
+            con.execute(
+                f"UPDATE nord_history SET {col}={col}+1, updated_at=? WHERE id=?",
+                (time.time(), hist_id),
+            )
+        con.commit()
+
+
+def clear_ip_stats() -> dict:
+    with _lock:
+        con = _conn()
+        rc_hist = con.execute("DELETE FROM nord_history").rowcount
+        rc_runs = con.execute("UPDATE runs SET ip=NULL, cc=NULL, node=NULL WHERE ip IS NOT NULL OR node IS NOT NULL").rowcount
+        con.commit()
+        return {"deleted_history": rc_hist, "cleared_runs": rc_runs}
+
+
+def get_ip_stats(limit: int = 100) -> dict:
+    con = _conn()
+    now = time.time()
+
+    # 1) Read active 6h blacklist memory from settings
+    bad_nodes_map: dict[str, float] = {}
+    bad_ips_map: dict[str, float] = {}
+    raw_mem = (get_setting("nord_rotator_state") or "").strip()
+    if raw_mem:
+        try:
+            mem = json.loads(raw_mem) or {}
+            for k, exp in (mem.get("bad_nodes") or {}).items():
+                if k and float(exp) > now:
+                    bad_nodes_map[str(k)] = float(exp)
+            for k, exp in (mem.get("bad_ips") or {}).items():
+                if k and float(exp) > now:
+                    bad_ips_map[str(k)] = float(exp)
+        except Exception:
+            pass
+
+    blacklist = []
+    for k, exp in sorted(bad_ips_map.items(), key=lambda x: x[1], reverse=True):
+        blacklist.append({"kind": "ip", "value": k, "expires_at": exp, "ttl_remaining_s": int(max(0, exp - now))})
+    for k, exp in sorted(bad_nodes_map.items(), key=lambda x: x[1], reverse=True):
+        blacklist.append({"kind": "node", "value": k, "expires_at": exp, "ttl_remaining_s": int(max(0, exp - now))})
+
+    # 2) Node switch history (latest 100)
+    hist_rows = [
+        dict(r)
+        for r in con.execute(
+            "SELECT * FROM nord_history ORDER BY started_at DESC, id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    ]
+
+    # 3) Country summary from nord_history + runs
+    cc_map: dict[str, dict] = {}
+    for h in con.execute(
+        "SELECT cc, COUNT(*) AS switches, COUNT(DISTINCT node) AS nodes_used, "
+        "SUM(ok_count) AS ok, SUM(fail_count) AS fail, SUM(waitlist_count) AS waitlist, "
+        "MAX(updated_at) AS last_used_at FROM nord_history "
+        "WHERE length(coalesce(cc, '')) > 0 GROUP BY cc"
+    ).fetchall():
+        d = dict(h)
+        cc_map[d["cc"]] = d
+
+    # Supplement countries seen directly in runs if not yet in nord_history
+    for r in con.execute(
+        "SELECT cc, "
+        "SUM(CASE WHEN status='done' THEN 1 ELSE 0 END) AS ok, "
+        "SUM(CASE WHEN status='failed' AND error_category='region_waitlist' THEN 1 ELSE 0 END) AS waitlist, "
+        "SUM(CASE WHEN status='failed' AND coalesce(error_category,'')!='region_waitlist' THEN 1 ELSE 0 END) AS fail, "
+        "MAX(coalesce(finished_at, started_at)) AS last_used_at "
+        "FROM runs WHERE length(coalesce(cc, '')) > 0 GROUP BY cc"
+    ).fetchall():
+        d = dict(r)
+        cc = d["cc"]
+        if cc not in cc_map:
+            cc_map[cc] = {
+                "cc": cc,
+                "switches": 0,
+                "nodes_used": 0,
+                "ok": int(d["ok"] or 0),
+                "fail": int(d["fail"] or 0),
+                "waitlist": int(d["waitlist"] or 0),
+                "last_used_at": d["last_used_at"] or 0,
+            }
+
+    country_summary = sorted(
+        cc_map.values(),
+        key=lambda x: ((x.get("switches") or 0) + (x.get("ok") or 0) + (x.get("fail") or 0)),
+        reverse=True,
+    )
+
+    # 4) Per-IP stats combining runs (live/failed) + legacy registered rows without runs.ip
+    ip_agg: dict[str, dict] = {}
+
+    def _slot(ip_addr: str) -> dict:
+        if ip_addr not in ip_agg:
+            exp = bad_ips_map.get(ip_addr, 0.0)
+            ip_agg[ip_addr] = {
+                "ip": ip_addr,
+                "cc": "",
+                "node": "",
+                "ok": 0,
+                "fail": 0,
+                "waitlist": 0,
+                "total": 0,
+                "last_error": "",
+                "last_seen": 0.0,
+                "is_blacklisted": bool(exp > now),
+                "ttl_remaining_s": int(max(0, exp - now)) if exp > now else 0,
+            }
+        return ip_agg[ip_addr]
+
+    for r in con.execute(
+        "SELECT ip, cc, node, status, error_category, error, coalesce(finished_at, started_at, 0) AS ts "
+        "FROM runs WHERE length(coalesce(ip, '')) > 0 ORDER BY ts ASC"
+    ).fetchall():
+        s = _slot(r["ip"])
+        if r["cc"]:
+            s["cc"] = r["cc"]
+        if r["node"]:
+            s["node"] = r["node"]
+        if (r["ts"] or 0) >= s["last_seen"]:
+            s["last_seen"] = float(r["ts"] or 0)
+            if r["error"]:
+                s["last_error"] = r["error"][:180]
+        if r["status"] == "done":
+            s["ok"] += 1
+        elif r["error_category"] == "region_waitlist":
+            s["waitlist"] += 1
+        elif r["status"] == "failed":
+            s["fail"] += 1
+        s["total"] += 1
+
+    # Also include historical registered accounts whose email has no runs.ip entry
+    for r in con.execute(
+        "SELECT ip, status, created_at, extra_json FROM registered "
+        "WHERE length(coalesce(ip, '')) > 0 "
+        "AND email NOT IN (SELECT DISTINCT coalesce(email, '') FROM runs WHERE length(coalesce(ip, '')) > 0)"
+    ).fetchall():
+        s = _slot(r["ip"])
+        st = r["status"] or ""
+        if st in ("redeemed", "activated", "registered_pending_redemption"):
+            s["ok"] += 1
+        elif st == "registered_waitlist":
+            s["waitlist"] += 1
+        else:
+            s["fail"] += 1
+            if not s["last_error"]:
+                s["last_error"] = f"status={st}"
+        if (r["created_at"] or 0) > s["last_seen"]:
+            s["last_seen"] = float(r["created_at"] or 0)
+        s["total"] += 1
+
+    # Fill missing cc/node from nord_history by matching IP
+    for h in reversed(hist_rows):
+        hip = (h.get("ip") or "").strip()
+        if hip and hip in ip_agg:
+            if not ip_agg[hip]["cc"] and h.get("cc"):
+                ip_agg[hip]["cc"] = h["cc"]
+            if not ip_agg[hip]["node"] and h.get("node"):
+                ip_agg[hip]["node"] = h["node"]
+
+    top_bad_ips = sorted(
+        ip_agg.values(),
+        key=lambda x: (
+            x["fail"] + x["waitlist"],
+            1 if x["is_blacklisted"] else 0,
+            -x["ok"],
+            x["last_seen"],
+        ),
+        reverse=True,
+    )[:limit]
+
+    return {
+        "top_bad_ips": top_bad_ips,
+        "nord_history": hist_rows,
+        "country_summary": country_summary,
+        "blacklist": blacklist,
+    }
 
 
 def get_run(run_id: str) -> Optional[dict]:

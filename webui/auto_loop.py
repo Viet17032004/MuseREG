@@ -73,6 +73,7 @@ class AutoLoopController:
         self._nordvpn_rotate: bool = False
         self._nordvpn_countries: list[str] = list(nordvpn.DEFAULT_COUNTRIES)
         self._nord_rotator: Optional[nordvpn.NordVPNRotator] = None
+        self._nord_hist_id: int = 0
         self._nord_node_ok: int = 0
         self._nord_epoch: int = 0
         self._nord_in_flight: int = 0
@@ -113,6 +114,7 @@ class AutoLoopController:
                 self._options.get("nordvpn_countries")
             )
             self._nord_rotator = None
+            self._nord_hist_id = 0
             self._nord_node_ok = 0
             self._nord_epoch = 0
             self._nord_in_flight = 0
@@ -402,8 +404,12 @@ class AutoLoopController:
                     cc=cc,
                     city=info.get("city") or "",
                 )
+                hist_id = db.log_nord_switch(
+                    rotator.state.node, cur_ip, cc, info.get("city") or "", "Khởi động sẵn trên IP hiện tại"
+                )
                 with self._lock:
                     self._nord_rotator = rotator
+                    self._nord_hist_id = hist_id
                     self._nord_epoch = 1
                     self._last_message = (
                         f"NordVPN sẵn sàng: {cur_ip} ({cc}), pool {rotator.pool_size} node (bỏ qua {rotator.bad_count} node xấu)"
@@ -425,7 +431,9 @@ class AutoLoopController:
                     )
             self._broadcast("state", self._snapshot())
             st = rotator.rotate_next(stop_event=self._stop_event)
+            hist_id = db.log_nord_switch(st.node, st.ip, st.cc, st.city, "Khởi động chuyển vùng NordVPN")
             with self._lock:
+                self._nord_hist_id = hist_id
                 self._nord_epoch = 1
                 self._ip_switches += 1
                 self._last_message = f"🔄 Đã nối {st.node} ({st.ip} · {st.cc})"
@@ -484,7 +492,9 @@ class AutoLoopController:
             self._broadcast("state", self._snapshot())
 
             st = rotator.rotate_next(stop_event=self._stop_event)
+            hist_id = db.log_nord_switch(st.node, st.ip, st.cc, st.city, reason or "Xoay node NordVPN")
             with self._lock:
+                self._nord_hist_id = hist_id
                 self._nord_node_ok = 0
                 self._nord_epoch += 1
                 self._ip_switches += 1
@@ -658,6 +668,11 @@ class AutoLoopController:
 
                 run_options = dict(self._options)
                 run_options["proxy"] = proxy_line or ""
+                if self._nordvpn_rotate and self._nord_rotator:
+                    run_options["_nord_ip"] = self._nord_rotator.state.ip
+                    run_options["_nord_cc"] = self._nord_rotator.state.cc
+                    run_options["_nord_node"] = self._nord_rotator.state.node
+                hist_id_snapshot = self._nord_hist_id
 
                 try:
                     try:
@@ -707,6 +722,9 @@ class AutoLoopController:
                 stage = run_row.get("stage") or ""
                 err = run_row.get("error") or ""
                 real_email = run_row.get("email") or current_account["email"]
+                if self._nordvpn_rotate and hist_id_snapshot:
+                    out_kind = "ok" if st == "done" else ("waitlist" if cat == "region_waitlist" else "fail")
+                    db.bump_nord_history(hist_id_snapshot, out_kind, err)
 
                 if st == "done":
                     with self._lock:

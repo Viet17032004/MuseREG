@@ -1,9 +1,13 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onActivated, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
-import { ElMessage } from 'element-plus'
-import { autoStart, autoPause, autoResume, autoStop, nordRotateNow } from '@/api/register'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import {
+  autoStart, autoPause, autoResume, autoStop,
+  nordRotateNow, nordStats, nordResetBad, nordClearStats,
+} from '@/api/register'
+import { fmtTime } from '@/api/request'
 import { useFormStore, proxyText } from '@/stores/form'
 import { useProxyStore } from '@/stores/proxy'
 import { useStatsStore } from '@/stores/stats'
@@ -35,6 +39,69 @@ const stateType = computed(() => ({
 const workers = computed(() => Array.isArray(autoStatus.value.workers) ? autoStatus.value.workers : [])
 const nordInfo = computed(() => autoStatus.value.nordvpn || {})
 const rotatingNord = ref(false)
+
+// ── Thống kê IP, lịch sử đổi Node & Sổ đen 6h ──
+const statsTab = ref('bad_ips')
+const ipStatsLoading = ref(false)
+const ipStats = ref({
+  top_bad_ips: [],
+  nord_history: [],
+  country_summary: [],
+  blacklist: [],
+})
+
+function fmtTtl(sec) {
+  const s = Math.max(0, Number(sec) || 0)
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  return h > 0 ? `${h}g ${m}p` : `${m}p`
+}
+
+async function loadIpStats() {
+  ipStatsLoading.value = true
+  try {
+    const r = await nordStats(100)
+    ipStats.value = {
+      top_bad_ips: r.top_bad_ips || [],
+      nord_history: r.nord_history || [],
+      country_summary: r.country_summary || [],
+      blacklist: r.blacklist || [],
+    }
+  } catch (_) {}
+  finally {
+    ipStatsLoading.value = false
+  }
+}
+
+async function onResetBlacklist() {
+  try {
+    await nordResetBad()
+    ElMessage.success('Đã mở khóa toàn bộ IP/Node đang nghỉ 6h')
+    await loadIpStats()
+  } catch (e) {
+    ElMessage.error(e.message)
+  }
+}
+
+async function onClearIpHistory() {
+  try {
+    await ElMessageBox.confirm(
+      'Xóa lịch sử đổi node & thống kê lỗi tạm thời? (Kho Muse tài khoản vẫn giữ nguyên)',
+      'Xác nhận',
+      { type: 'warning', confirmButtonText: 'Xóa', cancelButtonText: 'Hủy' },
+    )
+    await nordClearStats()
+    ElMessage.success('Đã dọn lịch sử đổi node & thống kê IP')
+    await loadIpStats()
+  } catch (_) {}
+}
+
+onMounted(() => loadIpStats())
+onActivated(() => loadIpStats())
+watch(
+  () => [autoStatus.value.ip_switches, autoStatus.value.registered_ok, autoStatus.value.registered_fail, autoStatus.value.registered_waitlist],
+  () => { loadIpStats() },
+)
 
 async function rotateNordManual() {
   if (rotatingNord.value) return
@@ -218,6 +285,131 @@ async function call(fn, name) {
         </el-tag>
       </div>
       <p v-if="autoStatus.last_message" class="hint" style="margin-top: 8px">{{ autoStatus.last_message }}</p>
+    </el-card>
+
+    <el-card shadow="never" style="margin-bottom: 16px">
+      <template #header>
+        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px">
+          <span class="section-title" style="margin: 0">Thống kê IP &amp; Lịch sử đổi Node NordVPN</span>
+          <el-space wrap>
+            <el-button size="small" :loading="ipStatsLoading" @click="loadIpStats">
+              <el-icon><Refresh /></el-icon>Làm mới
+            </el-button>
+            <el-button size="small" type="warning" plain :disabled="!ipStats.blacklist.length" @click="onResetBlacklist">
+              Mở khóa sổ đen 6h ({{ ipStats.blacklist.length }})
+            </el-button>
+            <el-button size="small" type="danger" plain @click="onClearIpHistory">
+              Xóa lịch sử
+            </el-button>
+          </el-space>
+        </div>
+      </template>
+
+      <el-tabs v-model="statsTab">
+        <el-tab-pane :label="`Top IP hay lỗi (${ipStats.top_bad_ips.length})`" name="bad_ips">
+          <el-table :data="ipStats.top_bad_ips" size="small" stripe max-height="320">
+            <el-table-column prop="ip" label="IP đầu ra" width="145" class-name="mono" />
+            <el-table-column label="Nước / Node" width="165" show-overflow-tooltip>
+              <template #default="{ row }">
+                <el-tag v-if="row.cc" size="small" type="info" style="margin-right: 4px">{{ row.cc }}</el-tag>
+                <span>{{ row.node || '—' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="Không tạo được" width="120" align="center" sortable prop="fail">
+              <template #default="{ row }">
+                <b style="color: var(--el-color-danger)">{{ row.fail }}</b>
+              </template>
+            </el-table-column>
+            <el-table-column label="Waitlist" width="90" align="center" sortable prop="waitlist">
+              <template #default="{ row }">
+                <b style="color: var(--el-color-warning)">{{ row.waitlist }}</b>
+              </template>
+            </el-table-column>
+            <el-table-column label="Thành công" width="105" align="center" sortable prop="ok">
+              <template #default="{ row }">
+                <b style="color: var(--el-color-success)">{{ row.ok }}</b>
+              </template>
+            </el-table-column>
+            <el-table-column label="Sổ đen 6h" width="125" align="center">
+              <template #default="{ row }">
+                <el-tag v-if="row.is_blacklisted" size="small" type="danger">Nghỉ {{ fmtTtl(row.ttl_remaining_s) }}</el-tag>
+                <el-tag v-else size="small" type="success" effect="plain">Sẵn sàng</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="last_error" label="Lỗi gần nhất" min-width="220" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span class="hint">{{ row.last_error || '—' }}</span>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane :label="`Lịch sử đổi Node (${ipStats.nord_history.length})`" name="history">
+          <el-table :data="ipStats.nord_history" size="small" stripe max-height="320">
+            <el-table-column label="Thời gian" width="150">
+              <template #default="{ row }">{{ fmtTime(row.started_at) }}</template>
+            </el-table-column>
+            <el-table-column label="Nước" width="75" align="center">
+              <template #default="{ row }">
+                <el-tag size="small" type="primary">{{ row.cc || '?' }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="node" label="Node" width="155" show-overflow-tooltip />
+            <el-table-column prop="ip" label="IP thoát" width="140" class-name="mono" />
+            <el-table-column label="Kết quả" width="150" align="center">
+              <template #default="{ row }">
+                <span style="color: var(--el-color-success)">{{ row.ok_count }} OK</span> ·
+                <span style="color: var(--el-color-warning)">{{ row.waitlist_count }} WL</span> ·
+                <span style="color: var(--el-color-danger)">{{ row.fail_count }} Lỗi</span>
+              </template>
+            </el-table-column>
+            <el-table-column prop="reason" label="Lý do chuyển" min-width="220" show-overflow-tooltip />
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane :label="`Theo Quốc gia (${ipStats.country_summary.length})`" name="countries">
+          <el-table :data="ipStats.country_summary" size="small" stripe max-height="320">
+            <el-table-column label="Quốc gia" width="110" align="center">
+              <template #default="{ row }">
+                <el-tag size="small" type="primary">{{ row.cc }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="switches" label="Số lần đổi qua" width="130" align="center" />
+            <el-table-column prop="nodes_used" label="Số Node khác nhau" width="145" align="center" />
+            <el-table-column prop="ok" label="Thành công" width="110" align="center">
+              <template #default="{ row }"><b style="color: var(--el-color-success)">{{ row.ok }}</b></template>
+            </el-table-column>
+            <el-table-column prop="waitlist" label="Waitlist" width="100" align="center">
+              <template #default="{ row }"><b style="color: var(--el-color-warning)">{{ row.waitlist }}</b></template>
+            </el-table-column>
+            <el-table-column prop="fail" label="Thất bại" width="100" align="center">
+              <template #default="{ row }"><b style="color: var(--el-color-danger)">{{ row.fail }}</b></template>
+            </el-table-column>
+            <el-table-column label="Lần gần nhất" min-width="155">
+              <template #default="{ row }">{{ fmtTime(row.last_used_at) }}</template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane :label="`Đang nghỉ 6h (${ipStats.blacklist.length})`" name="blacklist">
+          <el-table :data="ipStats.blacklist" size="small" stripe max-height="320">
+            <el-table-column label="Loại" width="100" align="center">
+              <template #default="{ row }">
+                <el-tag size="small" :type="row.kind === 'ip' ? 'danger' : 'warning'">
+                  {{ row.kind === 'ip' ? 'IP' : 'Node' }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column prop="value" label="IP / Tên Node" min-width="200" class-name="mono" />
+            <el-table-column label="Nghỉ còn lại" width="140" align="center">
+              <template #default="{ row }">{{ fmtTtl(row.ttl_remaining_s) }}</template>
+            </el-table-column>
+            <el-table-column label="Mở lại lúc" min-width="160">
+              <template #default="{ row }">{{ fmtTime(row.expires_at) }}</template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
+      </el-tabs>
     </el-card>
 
     <el-card shadow="never">

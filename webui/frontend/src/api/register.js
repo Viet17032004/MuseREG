@@ -43,6 +43,12 @@ export const autoStop = () => http.post('/api/auto/stop')
 export const autoStatus = () => http.get('/api/auto/status')
 export const nordRotateNow = (countries = 'TW,HK,NZ') =>
   http.post('/api/nordvpn/rotate', { countries }, { timeout: 60000 })
+export const nordStats = (limit = 100) =>
+  http.get('/api/nordvpn/stats', { params: { limit } })
+export const nordResetBad = () =>
+  http.post('/api/nordvpn/reset_bad')
+export const nordClearStats = () =>
+  http.post('/api/nordvpn/stats/clear')
 
 export const crossInviteInspect = (payload) =>
   http.post('/api/cross_invite/inspect', payload, { timeout: 180000 })

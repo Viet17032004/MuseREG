@@ -181,6 +181,9 @@ def _do_register(
             category=category,
             stage=d["stage"],
             email=d["email"],
+            ip=d.get("ip") or (options.get("_nord_ip") or ""),
+            cc=options.get("_nord_cc") or "",
+            node=options.get("_nord_node") or "",
         )
 
     except MuseFlowError as exc:
@@ -207,7 +210,17 @@ def _do_register(
                 else:
                     db.mark_failed(email, f"[{stage}/{category}] {err}")
 
-        db.finish_run(run_id, "failed", err, category=category, stage=stage, email=real_email)
+        db.finish_run(
+            run_id,
+            "failed",
+            err,
+            category=category,
+            stage=stage,
+            email=real_email,
+            ip=(flow.result.ip if flow else "") or (options.get("_nord_ip") or ""),
+            cc=options.get("_nord_cc") or "",
+            node=options.get("_nord_node") or "",
+        )
         _emit_status(run_id, "error", {
             "email": real_email,
             "message": err,
@@ -226,7 +239,17 @@ def _do_register(
                 db.mark_failed(email, f"[mail] {err}")
             else:
                 db.release_unused(email)
-        db.finish_run(run_id, "failed", err, category=category, stage="initialized", email=email)
+        db.finish_run(
+            run_id,
+            "failed",
+            err,
+            category=category,
+            stage="initialized",
+            email=email,
+            ip=options.get("_nord_ip") or "",
+            cc=options.get("_nord_cc") or "",
+            node=options.get("_nord_node") or "",
+        )
         _emit_status(run_id, "error", {"email": email, "message": err, "category": category, "stage": "initialized"})
 
     except Exception as exc:
@@ -234,7 +257,17 @@ def _do_register(
         log.error(f"[register] 未预期异常: {err}\n{traceback.format_exc()}")
         if is_pooled:
             db.mark_failed(email, f"[unknown] {err}")
-        db.finish_run(run_id, "failed", err, category="unknown", stage="unknown", email=email)
+        db.finish_run(
+            run_id,
+            "failed",
+            err,
+            category="unknown",
+            stage="unknown",
+            email=email,
+            ip=options.get("_nord_ip") or "",
+            cc=options.get("_nord_cc") or "",
+            node=options.get("_nord_node") or "",
+        )
         _emit_status(run_id, "error", {"email": email, "message": err, "category": "unknown"})
 
     finally:

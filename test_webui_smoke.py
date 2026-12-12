@@ -730,6 +730,18 @@ def test_nordvpn_rotator_and_autoloop_mock():
             assert res_out["ok"] is True
             assert ctrl_res._nord_rotate_needed is True
             assert r_p2.is_ip_bad("10.0.0.3") is True
+
+            # Kiểm tra thống kê IP, lịch sử đổi node & quốc gia trong db.get_ip_stats()
+            hid = db.log_nord_switch("Taiwan #252", "187.15.122.99", "TW", "Taipei", "Test switch")
+            db.bump_nord_history(hid, "fail", "403 registrationBlocked")
+            db.bump_nord_history(hid, "ok")
+            db.create_run("r_stat_1", "bad@peemail.top", "r1.log")
+            db.finish_run("r_stat_1", "failed", "403 registrationBlocked", category="server_rejected", stage="completion", ip="187.15.122.99", cc="TW", node="Taiwan #252")
+            ip_st = db.get_ip_stats(limit=20)
+            assert ip_st["nord_history"] and ip_st["nord_history"][0]["fail_count"] == 1 and ip_st["nord_history"][0]["ok_count"] == 1
+            assert ip_st["country_summary"] and ip_st["country_summary"][0]["cc"] == "TW"
+            assert any(x["ip"] == "187.15.122.99" and x["fail"] >= 1 for x in ip_st["top_bad_ips"])
+
             nordvpn.reset_nord_memory()
             print("[PASS] nordvpn_rotator_and_autoloop_mock")
         finally:

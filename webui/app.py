@@ -824,6 +824,16 @@ def api_nordvpn_reset_bad():
     return {"ok": True}
 
 
+@app.get("/api/nordvpn/stats")
+def api_nordvpn_stats(limit: int = 100):
+    return {"ok": True, **db.get_ip_stats(limit=limit)}
+
+
+@app.post("/api/nordvpn/stats/clear")
+def api_nordvpn_stats_clear():
+    return {"ok": True, **db.clear_ip_stats()}
+
+
 @app.post("/api/nordvpn/rotate")
 def api_nordvpn_rotate(req: NordRotateReq):
     countries = nordvpn.parse_countries(req.countries)
@@ -833,6 +843,7 @@ def api_nordvpn_rotate(req: NordRotateReq):
         if cur.get("ip"):
             rotator.state.ip = cur["ip"]
         st = rotator.rotate_next()
+        db.log_nord_switch(st.node, st.ip, st.cc, st.city, "Đổi thủ công trên UI")
         return {
             "ok": True,
             "node": st.node,

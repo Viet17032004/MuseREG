@@ -40,6 +40,142 @@ CHROME142_UA = {
     ),
 }
 
+AUTO_IMPERSONATE_POOL: tuple[str, ...] = (
+    "chrome152",
+    "chrome152_macos",
+    "chrome151",
+    "chrome146",
+    "chrome142",
+)
+
+IMPERSONATE_UA_PROFILES: dict[str, dict[str, str]] = {
+    "chrome136": {
+        "sec-ch-ua": '"Chromium";v="136", "Google Chrome";v="136", "Not.A/Brand";v="99"',
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": '"macOS"',
+        "user-agent": (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+        ),
+    },
+    "chrome142": dict(CHROME142_UA),
+    "chrome145": {
+        "sec-ch-ua": '"Not:A-Brand";v="99", "Google Chrome";v="145", "Chromium";v="145"',
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": '"macOS"',
+        "user-agent": (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
+        ),
+    },
+    "chrome146": {
+        "sec-ch-ua": '"Chromium";v="146", "Not-A.Brand";v="24", "Google Chrome";v="146"',
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": '"macOS"',
+        "user-agent": (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
+        ),
+    },
+    "chrome150": {
+        "sec-ch-ua": '"Not;A=Brand";v="8", "Chromium";v="150", "Google Chrome";v="150"',
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": '"macOS"',
+        "user-agent": (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
+        ),
+    },
+    "chrome151": {
+        "sec-ch-ua": '"Not=A?Brand";v="99", "Google Chrome";v="151", "Chromium";v="151"',
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": '"Windows"',
+        "user-agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36"
+        ),
+    },
+    "chrome151_macos": {
+        "sec-ch-ua": '"Not=A?Brand";v="99", "Google Chrome";v="151", "Chromium";v="151"',
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": '"macOS"',
+        "user-agent": (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36"
+        ),
+    },
+    "chrome152": {
+        "sec-ch-ua": '"Chromium";v="152", "Not?A_Brand";v="24", "Google Chrome";v="152"',
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": '"Windows"',
+        "user-agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36"
+        ),
+    },
+    "chrome152_macos": {
+        "sec-ch-ua": '"Chromium";v="152", "Not?A_Brand";v="24", "Google Chrome";v="152"',
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": '"macOS"',
+        "user-agent": (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36"
+        ),
+    },
+    "safari18_0": {
+        "user-agent": (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
+        ),
+    },
+}
+
+_WIN_VIEWPORTS: tuple[tuple[str, str], ...] = (
+    ("1920x1080", "1"),
+    ("1536x864", "1.25"),
+    ("1440x757", "1.25"),
+    ("1366x768", "1"),
+    ("1600x900", "1"),
+)
+_MAC_VIEWPORTS: tuple[tuple[str, str], ...] = (
+    ("1440x820", "2"),
+    ("1440x900", "2"),
+    ("1728x1117", "2"),
+    ("1512x982", "2"),
+    ("1680x1050", "2"),
+)
+
+
+def resolve_impersonate_profile(impersonate: str | None) -> str:
+    raw = (impersonate or "chrome142").strip()
+    if not raw or raw.lower() == "auto":
+        return random.choice(AUTO_IMPERSONATE_POOL)
+    return raw
+
+
+def ua_headers_for_profile(impersonate: str | None) -> dict[str, str]:
+    """Return UA + Client-Hint headers strictly matching the curl_cffi TLS profile."""
+    key = (impersonate or "chrome142").strip().lower()
+    if key in IMPERSONATE_UA_PROFILES:
+        return dict(IMPERSONATE_UA_PROFILES[key])
+    m = re.match(r"chrome(\d+)", key)
+    if m:
+        ver = m.group(1)
+        is_win = "mac" not in key and "ios" not in key and "android" not in key
+        plat = '"Windows"' if is_win else '"macOS"'
+        ua = (
+            f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{ver}.0.0.0 Safari/537.36"
+            if is_win
+            else f"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{ver}.0.0.0 Safari/537.36"
+        )
+        return {
+            "sec-ch-ua": f'"Chromium";v="{ver}", "Google Chrome";v="{ver}", "Not_A Brand";v="99"',
+            "sec-ch-ua-mobile": "?0",
+            "sec-ch-ua-platform": plat,
+            "user-agent": ua,
+        }
+    return dict(CHROME142_UA)
+
 CHROME142_COMMON = {
     **CHROME142_UA,
     "accept-encoding": "gzip, deflate, br, zstd",
@@ -198,13 +334,15 @@ class MuseClient:
     """一个账号 = 一个 Session（一个出口 IP）"""
 
     def __init__(self, proxy=None, impersonate="chrome142", lang="ja", timeout=60):
-        self.fp = impersonate
+        resolved_fp = resolve_impersonate_profile(impersonate)
+        self.fp = resolved_fp
+        self._ua_headers = ua_headers_for_profile(resolved_fp)
         self.lang = "ja,en-US;q=0.9,en;q=0.8" if lang == "ja" else lang
         self.raw_lang = lang
         self.proxy = normalize_proxy(proxy)
         self.timeout = timeout
         raw_session = cr.Session(
-            impersonate=impersonate,
+            impersonate=resolved_fp,
             default_headers=False,
             proxies={"http": self.proxy, "https": self.proxy} if self.proxy else {"http": "", "https": ""},
             curl_options=direct_curl_options(self.proxy),
@@ -224,6 +362,10 @@ class MuseClient:
 
     def _h(self, base, extra=None, priority="u=1, i"):
         h = dict(base)
+        for k in list(h.keys()):
+            if k.startswith("sec-ch-ua") or k == "user-agent":
+                del h[k]
+        h.update(self._ua_headers)
         if extra:
             h.update(extra)
         h["accept-language"] = self.lang
@@ -270,8 +412,10 @@ class MuseClient:
                 raise MuseError(f"open-home {r.status_code}: {r.text[:120]}")
             self.home_url = url
             # 模拟真实浏览器 CookieMonster + Facebook Pixel 客户端 Cookie（wd / dpr / _fbp）
-            self.s.cookies.set("wd", "1440x820", domain=".muse.ai", path="/")
-            self.s.cookies.set("dpr", "2", domain=".muse.ai", path="/")
+            is_win = "Windows" in (self._ua_headers.get("sec-ch-ua-platform") or "")
+            wd_val, dpr_val = random.choice(_WIN_VIEWPORTS if is_win else _MAC_VIEWPORTS)
+            self.s.cookies.set("wd", wd_val, domain=".muse.ai", path="/")
+            self.s.cookies.set("dpr", dpr_val, domain=".muse.ai", path="/")
             fbp = f"fb.1.{int(time.time() * 1000)}.{random.randint(10**17, 10**18 - 1)}"
             self.s.cookies.set("_fbp", fbp, domain=".muse.ai", path="/")
             try:
@@ -292,11 +436,12 @@ class MuseClient:
             "referer": getattr(self, "home_url", BASE + "/"),
             "X-Hatch-Waterfall-Id": self.waterfall_id,
         })
+        payload = {"resume": True} if resume else {}
         r = self.s.post(
             BASE + "/api/auth/native/restart",
             impersonate=self.fp,
             headers=init_headers,
-            data=json.dumps({"resume": bool(resume)}, separators=(",", ":")),
+            data=json.dumps(payload, separators=(",", ":")),
         )
         if r.status_code not in (200, 201):
             raise MuseError(f"restart {r.status_code}: {r.text[:120]}")
@@ -316,8 +461,14 @@ class MuseClient:
 
     def send_otp(self, email, region=None):
         body = {"contact_point": email}
-        if region is None and self.raw_lang.lower().startswith("ja"):
-            region = "JP"
+        if region is None:
+            raw_l = (self.raw_lang or "").strip()
+            if raw_l.lower().startswith("ja"):
+                region = "JP"
+            else:
+                m_reg = re.search(r"[-_]([A-Za-z]{2})\b", raw_l)
+                if m_reg:
+                    region = m_reg.group(1).upper()
         if region:
             body["region"] = region
         r = self.s.post(
@@ -340,6 +491,7 @@ class MuseClient:
                 "otp_code": code,
                 "remember_device": True,
                 "supports_muse_link_transparency": True,
+                "security_key_related_origins": False,
             }, separators=(",", ":")),
         )
         if r.status_code != 200:
@@ -474,6 +626,8 @@ class MuseClient:
         onboarding = parse_onboarding(r.text)
         if onboarding["state"] == "waitlist":
             raise MuseError("region_waitlist")
+        if onboarding["state"] == "checkpoint_required":
+            raise MuseError("checkpoint_required: Meta yêu cầu xác minh người thật (Confirm that you're human)")
         if onboarding["state"] != "disclosure":
             raise MuseError(f"disclosure_context_unresolved ({onboarding.get('reason')})")
         onboarding["source_url"] = urlunsplit(("https", final.hostname, final.path or "/", "", ""))
@@ -693,6 +847,13 @@ def parse_onboarding(html):
     versions = list(dict.fromkeys(v for _, v in disclosures
                                   if isinstance(v, str) and v.strip()))
     if len(texts) != 1 or len(versions) != 1:
+        for obj in objects:
+            if obj.get("outcome") == "checkpoint_required":
+                return {
+                    "state": "checkpoint_required",
+                    "reason": "checkpoint_required",
+                    "checkpoint_url": obj.get("checkpointUrl"),
+                }
         return {"state": "unresolved", "reason": "disclosure_context_unresolved"}
     if versions[0] != "HATCH_ROW_v0":
         return {

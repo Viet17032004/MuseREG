@@ -183,6 +183,17 @@ async function call(fn, name) {
             <el-option label="ja (Nhật Bản)" value="ja" />
           </el-select>
         </el-form-item>
+        <el-form-item label="Vân tay trình duyệt" style="margin: 0">
+          <el-select v-model="form.impersonate" style="width: 175px">
+            <el-option label="auto (Xoay 142–152)" value="auto" />
+            <el-option label="chrome152 (Win)" value="chrome152" />
+            <el-option label="chrome152_macos" value="chrome152_macos" />
+            <el-option label="chrome151 (Win)" value="chrome151" />
+            <el-option label="chrome146 (Mac)" value="chrome146" />
+            <el-option label="chrome142 (Mac)" value="chrome142" />
+            <el-option label="chrome136 (Mac)" value="chrome136" />
+          </el-select>
+        </el-form-item>
       </el-space>
 
       <el-form-item label="Chiến lược mã mời & nhân bản" style="margin-bottom: 12px">

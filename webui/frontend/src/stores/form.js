@@ -8,7 +8,7 @@ const defaults = {
   otpTimeout: 120,
   lang: 'en-US',
   autoLang: 'en-US',
-  impersonate: 'chrome142',
+  impersonate: 'auto',
   // 单次注册选项
   redeemMode: 'pool',          // 'pool' | 'single' | 'none'
   inviteCode: '',

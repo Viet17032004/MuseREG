@@ -75,15 +75,16 @@ def perf(uri, nav_type="navigate", seconds=None):
             "payload": json.dumps(payload, separators=(",", ":"))}
 
 
-def send(session, impersonate, lang, session_id, events):
+def send(session, impersonate, lang, session_id, events, ua_headers=None):
     """发送一批事件；失败静默"""
     if not events or session is None:
         return None
     body = {"sessionId": session_id, "user": {"kind": "loggedOut"},
             "machineId": "not_set", "events": events}
-    from .client import CHROME142_UA
+    from .client import ua_headers_for_profile
+    ua = dict(ua_headers) if ua_headers is not None else ua_headers_for_profile(impersonate)
     h = {
-        **CHROME142_UA,
+        **ua,
         "accept": "*/*",
         "content-type": "application/json",
         "origin": BASE,

@@ -864,8 +864,9 @@ class AutoLoopController:
                         or "mail_provider" in err_low
                     )
                     is_ip_reject = (
-                        cat in ("server_rejected", "disclosure_conflict", "geo_gated", "http_error", "pre_send_network")
+                        cat in ("server_rejected", "checkpoint_required", "disclosure_conflict", "geo_gated", "http_error", "pre_send_network")
                         or "registrationblocked" in err_low
+                        or "checkpoint_required" in err_low
                         or "age" in err_low
                         or "403" in err_low
                         or "429" in err_low

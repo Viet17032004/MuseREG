@@ -79,10 +79,20 @@ def case_unknown_version():
     assert out["reason"] == "disclosure_version_unsupported", out
 
 
+def case_checkpoint_required():
+    doc = _html(
+        _row("118", {"outcome": "checkpoint_required", "checkpointUrl": "https://auth.meta.com/checkpoints/675270400317265/"})
+    )
+    out = parse_onboarding(doc)
+    assert out["state"] == "checkpoint_required", out
+    assert out["reason"] == "checkpoint_required", out
+
+
 def main():
     tests = [("normal_disclosure", case_normal), ("waitlist", case_waitlist),
              ("geo_gated", case_geo_gated), ("disclosure_conflict", case_conflict),
-             ("disclosure_missing", case_missing), ("unknown_version", case_unknown_version)]
+             ("disclosure_missing", case_missing), ("unknown_version", case_unknown_version),
+             ("checkpoint_required", case_checkpoint_required)]
     for name, fn in tests:
         fn()
         print(f"[PASS] {name}")

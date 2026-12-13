@@ -511,6 +511,10 @@ onBeforeUnmount(() => {
               <el-col :span="4">
                 <el-form-item label="TLS">
                   <el-select v-model="form.impersonate" style="width: 100%">
+                    <el-option label="auto (Xoay)" value="auto" />
+                    <el-option label="chrome152" value="chrome152" />
+                    <el-option label="chrome152_macos" value="chrome152_macos" />
+                    <el-option label="chrome146" value="chrome146" />
                     <el-option label="chrome142" value="chrome142" />
                     <el-option label="chrome136" value="chrome136" />
                   </el-select>

@@ -27,6 +27,17 @@ logger = logging.getLogger("muse.flow")
 # 在发出 OTP 邮件之前的阶段：此阶段发生网络错误零副作用，可安全释放邮箱并换代理重试
 FLOW_PRE_SEND_STAGES = PRE_SEND_STAGES | {"ip_check"}
 
+EN_GIVEN_NAMES = (
+    "Daniel", "Alex", "Liam", "Noah", "Lucas", "Oliver", "Ethan", "Mason",
+    "Logan", "Jacob", "James", "Benjamin", "Ryan", "Nathan", "Dylan", "Samuel",
+    "Emma", "Olivia", "Sophia", "Chloe", "Hannah", "Grace", "Emily", "Mia",
+)
+EN_SURNAMES = (
+    "Miller", "Davis", "Wilson", "Taylor", "Anderson", "Thomas", "Moore", "Martin",
+    "Clark", "Lewis", "Walker", "Hall", "Young", "Allen", "King", "Wright",
+    "Scott", "Green", "Baker", "Adams", "Nelson", "Carter", "Mitchell", "Roberts",
+)
+
 
 class MuseFlowError(RuntimeError):
     """带阶段与分类元信息的流程异常，供 registrar / auto_loop 精确调度。"""
@@ -166,8 +177,11 @@ class MuseFlow:
         self.impersonate = (impersonate or "chrome142").strip()
         self.lang = (lang or "ja").strip()
         self.otp_timeout = max(15, int(otp_timeout or 45))
-        self.first_name = (first_name or "").strip() or random.choice(GIVEN_NAMES)
-        self.last_name = (last_name or "").strip() or random.choice(SURNAMES)
+        is_ja = self.lang.lower().startswith("ja")
+        fn_pool = GIVEN_NAMES if is_ja else EN_GIVEN_NAMES
+        ln_pool = SURNAMES if is_ja else EN_SURNAMES
+        self.first_name = (first_name or "").strip() or random.choice(fn_pool)
+        self.last_name = (last_name or "").strip() or random.choice(ln_pool)
         self.date_of_birth = (date_of_birth or "").strip() or random_dob()
         self.send_caa = bool(send_caa)
         self.send_falco = bool(send_falco)
@@ -252,7 +266,7 @@ class MuseFlow:
                         "page_load", "app_root", "hatch_page_load",
                         meta={"surface": "app_load"}, locale=self.lang,
                     ),
-                ])
+                ], ua_headers=getattr(client, "_ua_headers", None))
 
             # ── [2] 重启注册会话拿 csrf_token（pre-send 阶段）──
             stage = "restart"
@@ -260,7 +274,12 @@ class MuseFlow:
             csrf = client.restart()
             self.result.csrf_token = csrf
             # 传入同一个 waterfall_id，保证 caa 埋点与 native 请求链路完全一致
-            funnel = _caa.Caa(client.fp, client.lang, waterfall_id=getattr(client, "waterfall_id", None)) if self.send_caa else None
+            funnel = _caa.Caa(
+                client.fp,
+                client.lang,
+                waterfall_id=getattr(client, "waterfall_id", None),
+                ua_headers=getattr(client, "_ua_headers", None),
+            ) if self.send_caa else None
             if funnel:
                 funnel.page_shown(client.s)
                 time.sleep(random.uniform(1.2, 2.0))
@@ -370,7 +389,7 @@ class MuseFlow:
                     _falco.interaction(
                         "https://muse.ai/", "page_load", "main_app", "page_load", locale=self.lang
                     ),
-                ])
+                ], ua_headers=getattr(client, "_ua_headers", None))
 
             # ── [7] 会话引导（auth.meta.com/hatch/session/bootstrap/）──
             stage = "session_bootstrap"
@@ -427,6 +446,14 @@ class MuseFlow:
                     "地区受限 (region_waitlist)：账号已注册保留，但出口节点非免绑卡开放区（建议使用日本 JP 节点）",
                     stage=stage,
                     category="region_waitlist",
+                    registered=self.result.registered,
+                ) from exc
+
+            if "checkpoint_required" in text:
+                raise MuseFlowError(
+                    text,
+                    stage=stage,
+                    category="checkpoint_required",
                     registered=self.result.registered,
                 ) from exc
 

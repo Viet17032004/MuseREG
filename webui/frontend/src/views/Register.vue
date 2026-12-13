@@ -164,9 +164,14 @@ async function copyEmailSess(email) {
                   </el-select>
                 </el-form-item>
                 <el-form-item label="TLS Fingerprint" style="margin: 0">
-                  <el-select v-model="form.impersonate" size="small" style="width: 130px">
-                    <el-option label="chrome142" value="chrome142" />
-                    <el-option label="chrome136" value="chrome136" />
+                  <el-select v-model="form.impersonate" size="small" style="width: 175px">
+                    <el-option label="auto (Xoay 142–152)" value="auto" />
+                    <el-option label="chrome152 (Win)" value="chrome152" />
+                    <el-option label="chrome152_macos" value="chrome152_macos" />
+                    <el-option label="chrome151 (Win)" value="chrome151" />
+                    <el-option label="chrome146 (Mac)" value="chrome146" />
+                    <el-option label="chrome142 (Mac)" value="chrome142" />
+                    <el-option label="chrome136 (Mac)" value="chrome136" />
                   </el-select>
                 </el-form-item>
               </el-space>

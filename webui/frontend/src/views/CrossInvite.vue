@@ -201,9 +201,13 @@ async function doBuffAll2B() {
       auto_pool_own_code: autoPoolOwnCode.value,
       save_external: saveExternal.value,
       nordvpn_rotate: !(useProxyPool.value && proxyList.value.length > 0) && !!nordRotate.value,
+      vpn_provider: form.value.autoVpnProvider || 'nordvpn',
       nordvpn_countries: Array.isArray(form.value.autoNordCountries) && form.value.autoNordCountries.length
         ? form.value.autoNordCountries.join(',')
         : 'TW,HK,NZ',
+      pia_regions: Array.isArray(form.value.autoPiaRegions) && form.value.autoPiaRegions.length
+        ? form.value.autoPiaRegions.join(',')
+        : 'taiwan,tw-streaming-optimized',
       max_per_ip: parseInt(nordMaxPerIp.value, 10) || 40,
     })
     ElMessage.success(`Đã bật buff chéo toàn bộ ${dbUnredeemedAccounts.value.length} nick (mỗi nick 2B)`)
@@ -250,9 +254,13 @@ async function doStart() {
       auto_pool_own_code: autoPoolOwnCode.value,
       save_external: saveExternal.value,
       nordvpn_rotate: !(useProxyPool.value && proxyList.value.length > 0) && !!nordRotate.value,
+      vpn_provider: form.value.autoVpnProvider || 'nordvpn',
       nordvpn_countries: Array.isArray(form.value.autoNordCountries) && form.value.autoNordCountries.length
         ? form.value.autoNordCountries.join(',')
         : 'TW,HK,NZ',
+      pia_regions: Array.isArray(form.value.autoPiaRegions) && form.value.autoPiaRegions.length
+        ? form.value.autoPiaRegions.join(',')
+        : 'taiwan,tw-streaming-optimized',
       max_per_ip: parseInt(nordMaxPerIp.value, 10) || 40,
     })
     ElMessage.success('Đã bắt đầu phiên buff mã mời Muse')

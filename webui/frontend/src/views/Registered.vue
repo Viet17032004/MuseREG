@@ -147,9 +147,13 @@ async function buffAll2B() {
       auto_pool_own_code: true,
       save_external: true,
       nordvpn_rotate: !proxyList.value.length && !!form.value.autoNordRotate,
+      vpn_provider: form.value.autoVpnProvider || 'nordvpn',
       nordvpn_countries: Array.isArray(form.value.autoNordCountries) && form.value.autoNordCountries.length
         ? form.value.autoNordCountries.join(',')
         : 'TW,HK,NZ',
+      pia_regions: Array.isArray(form.value.autoPiaRegions) && form.value.autoPiaRegions.length
+        ? form.value.autoPiaRegions.join(',')
+        : 'taiwan,tw-streaming-optimized',
       max_per_ip: 40,
     })
     ElMessage.success(`Đã bật buff chéo ${summary.value.activated} nick → 2B/nick`)

@@ -30,7 +30,7 @@ from mail_providers import (  # noqa: E402
     list_providers,
 )
 
-from . import db, export_formats, nordvpn, registrar, updater, zioproxy  # noqa: E402
+from . import db, export_formats, nordvpn, piavpn, registrar, updater, zioproxy  # noqa: E402
 from .auto_loop import CONTROLLER as AUTO_LOOP  # noqa: E402
 from .cross_invite import CONTROLLER as CROSS_INVITE, inspect_accounts_invite  # noqa: E402
 
@@ -100,10 +100,14 @@ class AutoLoopStartReq(BaseModel):
     stop_on_reject: bool = True
     nordvpn_rotate: bool = False
     nordvpn_countries: str = "TW,HK,NZ"
+    vpn_provider: str = "nordvpn"     # "nordvpn" | "pia"
+    pia_regions: str = "taiwan,tw-streaming-optimized"
 
 
 class NordRotateReq(BaseModel):
     countries: str = "TW,HK,NZ"
+    provider: str = "nordvpn"
+    pia_regions: str = "taiwan,tw-streaming-optimized"
 
 
 class InviteImportReq(BaseModel):
@@ -203,6 +207,8 @@ class CrossInviteStartReq(BaseModel):
     save_external: bool = True
     nordvpn_rotate: bool = False
     nordvpn_countries: str = "TW,HK,NZ"
+    vpn_provider: str = "nordvpn"
+    pia_regions: str = "taiwan,tw-streaming-optimized"
     max_per_ip: int = 40
 
 
@@ -834,21 +840,27 @@ def api_nordvpn_status():
     info = nordvpn.get_exit_info()
     countries = nordvpn.DEFAULT_COUNTRIES
     mem = nordvpn._load_nord_memory()
+    pia_mem = piavpn._load_pia_memory()
     now = time.time()
     bad_nodes = nordvpn._prune_bad_map(mem.get("bad_nodes") or {}, now)
     bad_ips = nordvpn._prune_bad_map(mem.get("bad_ips") or {}, now)
+    pia_bad_ips = nordvpn._prune_bad_map(pia_mem.get("bad_ips") or {}, now)
     return {
         "ok": bool(info.get("ip")),
         "exit": info,
         "pool_counts": {cc: len(nordvpn.STATIC_NODES[cc]) for cc in countries},
         "bad_nodes_count": len(bad_nodes),
         "bad_ips_count": len(bad_ips),
+        "pia_installed": bool(piavpn.find_pia_exe()),
+        "pia_bad_ips_count": len(pia_bad_ips),
+        "pia_regions": piavpn.AVAILABLE_PIA_REGIONS,
     }
 
 
 @app.post("/api/nordvpn/reset_bad")
 def api_nordvpn_reset_bad():
     nordvpn.reset_nord_memory()
+    piavpn.reset_pia_memory()
     return {"ok": True}
 
 
@@ -864,8 +876,25 @@ def api_nordvpn_stats_clear():
 
 @app.post("/api/nordvpn/rotate")
 def api_nordvpn_rotate(req: NordRotateReq):
-    countries = nordvpn.parse_countries(req.countries)
+    prov = (req.provider or "nordvpn").strip().lower()
     try:
+        if prov == "pia":
+            regions = piavpn.parse_regions(req.pia_regions)
+            rotator = piavpn.PIARotator(regions)
+            cur = nordvpn.get_exit_info()
+            if cur.get("ip"):
+                rotator.state.ip = cur["ip"]
+            st = rotator.rotate_next()
+            db.log_nord_switch(st.node, st.ip, st.cc, st.city, "Đổi PIA thủ công trên UI")
+            return {
+                "ok": True,
+                "provider": "pia",
+                "node": st.node,
+                "ip": st.ip,
+                "cc": st.cc,
+                "city": st.city,
+            }
+        countries = nordvpn.parse_countries(req.countries)
         rotator = nordvpn.NordVPNRotator(countries, live_fetch=True)
         cur = nordvpn.get_exit_info()
         if cur.get("ip"):
@@ -874,6 +903,7 @@ def api_nordvpn_rotate(req: NordRotateReq):
         db.log_nord_switch(st.node, st.ip, st.cc, st.city, "Đổi thủ công trên UI")
         return {
             "ok": True,
+            "provider": "nordvpn",
             "node": st.node,
             "ip": st.ip,
             "cc": st.cc,
@@ -881,6 +911,12 @@ def api_nordvpn_rotate(req: NordRotateReq):
         }
     except Exception as exc:
         raise HTTPException(500, str(exc))
+
+
+@app.post("/api/pia/disconnect")
+def api_pia_disconnect():
+    piavpn.disconnect_pia(max_wait=10.0)
+    return {"ok": True, "exit": nordvpn.get_exit_info(fast=True)}
 
 
 @app.get("/api/auto/stream")

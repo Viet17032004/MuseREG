@@ -41,8 +41,11 @@ export const autoPause = () => http.post('/api/auto/pause')
 export const autoResume = () => http.post('/api/auto/resume')
 export const autoStop = () => http.post('/api/auto/stop')
 export const autoStatus = () => http.get('/api/auto/status')
-export const nordRotateNow = (countries = 'TW,HK,NZ') =>
-  http.post('/api/nordvpn/rotate', { countries }, { timeout: 60000 })
+export const nordRotateNow = (payload = 'TW,HK,NZ') => {
+  const body = typeof payload === 'string' ? { countries: payload } : (payload || {})
+  return http.post('/api/nordvpn/rotate', body, { timeout: 60000 })
+}
+export const piaDisconnect = () => http.post('/api/pia/disconnect', {}, { timeout: 25000 })
 export const nordStats = (limit = 100) =>
   http.get('/api/nordvpn/stats', { params: { limit } })
 export const nordResetBad = () =>

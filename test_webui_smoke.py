@@ -115,6 +115,56 @@ def test_peemail_provider_mock():
     print("[PASS] peemail_provider_mock")
 
 
+def test_mail_tm_provider_mock():
+    from mail_providers import create_mail_provider, list_providers
+
+    assert any(p["kind"] == "mail_tm" for p in list_providers())
+
+    class MockResp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = json.dumps(payload)
+
+        def json(self):
+            return self._payload
+
+    class MockSession:
+        def get(self, url, headers=None, params=None, timeout=15):
+            if url.endswith("/domains"):
+                return MockResp(200, [{"id": "d1", "domain": "euploading.com", "isActive": True, "isPrivate": False}])
+            if url.endswith("/messages"):
+                assert headers and headers.get("authorization") == "Bearer jwt-tok-1"
+                return MockResp(200, [
+                    {"id": "old-m", "createdAt": "2020-01-01T00:00:00+00:00"},
+                    {"id": "new-m", "createdAt": "2035-01-01T00:00:00+00:00"},
+                ])
+            if url.endswith("/messages/new-m"):
+                return MockResp(200, {
+                    "id": "new-m",
+                    "subject": "Muse confirmation code",
+                    "text": "Your Muse verification code is 849201.",
+                })
+            return MockResp(404, {})
+
+        def request(self, method, url, headers=None, params=None, json=None, timeout=15):
+            if url.endswith("/accounts"):
+                return MockResp(201, {"id": "acc1", "address": json["address"]})
+            if url.endswith("/token"):
+                return MockResp(200, {"token": "jwt-tok-1"})
+            return MockResp(404, {})
+
+    p = create_mail_provider("mail_tm", {"mail_tm_prefix": "rm"})
+    p._session = MockSession()
+    st = p.self_test()
+    assert st["ok"] is True and "euploading.com" in st["message"], st
+    email = p.create_mailbox()
+    assert email.startswith("rm") and email.endswith("@euploading.com"), email
+    code = p.wait_for_otp(email, timeout=15, issued_after=1900000000.0)
+    assert code == "849201", code
+    print("[PASS] mail_tm_provider_mock")
+
+
 def test_zioproxy_integration_mock():
     with tempfile.TemporaryDirectory() as tmp:
         from webui import db, zioproxy
@@ -773,15 +823,105 @@ def test_nordvpn_rotator_and_autoloop_mock():
             db.DB_PATH = orig_db
 
 
+def test_pia_rotator_and_autoloop_mock():
+    from webui import auto_loop, db, piavpn
+    import time as _time
+
+    with tempfile.TemporaryDirectory() as tmp:
+        orig_db = db.DB_PATH
+        db.close_connections()
+        db.DB_PATH = Path(tmp) / "test_pia.db"
+        db.init_db()
+        try:
+            piavpn.reset_pia_memory()
+            seq = [
+                {"ip": "192.253.210.91", "cc": "TW", "city": "Taipei"},
+                {"ip": "192.253.210.167", "cc": "TW", "city": "Taipei"},
+            ]
+            idx = {"i": 0}
+
+            def fake_cli(_exe, _args):
+                return (0, "", "")
+
+            def fake_probe():
+                item = seq[min(idx["i"], len(seq) - 1)]
+                idx["i"] += 1
+                return dict(item)
+
+            rot = piavpn.PIARotator(["taiwan", "tw-streaming-optimized"])
+            s1 = rot.rotate_next(cli_runner=fake_cli, exit_probe=fake_probe)
+            assert s1.ip == "192.253.210.91" and s1.node == "PIA: taiwan", s1
+            rot.mark_bad(s1.node, s1.ip)
+            assert rot.is_ip_bad("192.253.210.91") is True
+
+            # Reset probe to yield the bad IP once, then the clean IP
+            idx["i"] = 0
+            s2 = rot.rotate_next(cli_runner=fake_cli, exit_probe=fake_probe)
+            assert s2.ip == "192.253.210.167" and s2.node == "PIA: tw-streaming-optimized", s2
+
+            db.save_mail_config({"mail_source": "mail_tm"})
+            assert db.get_mail_config()["mail_source"] == "mail_tm"
+
+            ctrl = auto_loop.AutoLoopController()
+            reg_calls = {"n": 0}
+            disconnected = {"n": 0}
+
+            def fake_start_reg(account, options):
+                reg_calls["n"] += 1
+                rid = f"pia-run-{reg_calls['n']}"
+                db.create_run(rid, account["email"], f"{rid}.log")
+                db.finish_run(rid, "done", ip="192.253.210.99", cc="TW", node="PIA: taiwan")
+                return rid
+
+            def fake_rotate_next(self, **_kw):
+                self.state = piavpn.nordvpn.NordRotationState(
+                    node="PIA: taiwan", ip="192.253.210.99", cc="TW", city="Taipei"
+                )
+                return self.state
+
+            with patch.object(piavpn.PIARotator, "rotate_next", fake_rotate_next), \
+                 patch("webui.auto_loop.piavpn.is_pia_connected", return_value=(False, "")), \
+                 patch("webui.auto_loop.piavpn.disconnect_pia", side_effect=lambda **_k: disconnected.__setitem__("n", disconnected["n"] + 1)), \
+                 patch("webui.auto_loop.registrar.start_registration", side_effect=fake_start_reg):
+                res = ctrl.start({
+                    "concurrency": 1,
+                    "max_per_ip": 2,
+                    "target_count": 2,
+                    "cool_down_seconds": 0,
+                    "stop_on_reject": True,
+                    "nordvpn_rotate": True,
+                    "vpn_provider": "pia",
+                    "pia_regions": "taiwan,tw-streaming-optimized",
+                })
+                assert res["ok"] is True, res
+                for _ in range(100):
+                    if ctrl.status()["state"] == "stopped":
+                        break
+                    _time.sleep(0.05)
+                snap = ctrl.status()
+                assert snap["state"] == "stopped", snap
+                assert snap["registered_ok"] == 2, snap
+                assert snap["nordvpn"]["provider"] == "pia", snap
+                assert disconnected["n"] >= 1, disconnected
+
+            piavpn.reset_pia_memory()
+            print("[PASS] pia_rotator_and_autoloop_mock")
+        finally:
+            db.close_connections()
+            db.DB_PATH = orig_db
+
+
 def main():
     test_mail_provider_otp_formats()
     test_peemail_provider_mock()
+    test_mail_tm_provider_mock()
     test_zioproxy_integration_mock()
     test_db_and_fastapi_routes()
     test_muse_flow_end_to_end_mock()
     test_cross_invite_mock()
     test_nordvpn_rotator_and_autoloop_mock()
-    print("WebUI 全链路冒烟通过 7/7")
+    test_pia_rotator_and_autoloop_mock()
+    print("WebUI 全链路冒烟通过 9/9")
 
 
 if __name__ == "__main__":

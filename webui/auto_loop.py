@@ -20,7 +20,7 @@ from typing import Optional
 from mail_providers import MailProviderError, get_provider_class
 from musepy.runner import proxy_endpoint
 
-from . import db, nordvpn, registrar, zioproxy
+from . import db, nordvpn, piavpn, registrar, zioproxy
 
 logger = logging.getLogger("auto_loop")
 
@@ -70,9 +70,11 @@ class AutoLoopController:
         self._target_count: int = 0
         self._stop_on_reject: bool = True
 
+        self._vpn_provider: str = "nordvpn"
         self._nordvpn_rotate: bool = False
         self._nordvpn_countries: list[str] = list(nordvpn.DEFAULT_COUNTRIES)
-        self._nord_rotator: Optional[nordvpn.NordVPNRotator] = None
+        self._pia_regions: list[str] = list(piavpn.DEFAULT_PIA_REGIONS)
+        self._nord_rotator: Optional[object] = None
         self._nord_hist_id: int = 0
         self._nord_node_ok: int = 0
         self._nord_epoch: int = 0
@@ -109,9 +111,19 @@ class AutoLoopController:
             self._target_count = max(0, int(self._options.get("target_count") or 0))
             self._stop_on_reject = bool(self._options.get("stop_on_reject", True))
             self._proxy_pool = _parse_proxy_pool(self._options.get("proxy_pool") or "")
-            self._nordvpn_rotate = bool(self._options.get("nordvpn_rotate", False))
+            vpn_prov = str(self._options.get("vpn_provider") or "nordvpn").strip().lower()
+            if vpn_prov not in ("nordvpn", "pia"):
+                vpn_prov = "nordvpn"
+            self._vpn_provider = vpn_prov
+            self._nordvpn_rotate = bool(
+                self._options.get("nordvpn_rotate", False)
+                or self._options.get("pia_rotate", False)
+            )
             self._nordvpn_countries = nordvpn.parse_countries(
                 self._options.get("nordvpn_countries")
+            )
+            self._pia_regions = piavpn.parse_regions(
+                self._options.get("pia_regions")
             )
             self._nord_rotator = None
             self._nord_hist_id = 0
@@ -124,11 +136,12 @@ class AutoLoopController:
             self._nord_consecutive_empty = 0
             self._nord_ready.set()
             self._nord_drained.set()
-            mode_desc = (
-                f"NordVPN auto-rotate ({','.join(self._nordvpn_countries)})"
-                if self._nordvpn_rotate
-                else f"代理池={len(self._proxy_pool)}"
-            )
+            if self._nordvpn_rotate and self._vpn_provider == "pia":
+                mode_desc = f"PIA auto-rotate ({','.join(self._pia_regions)})"
+            elif self._nordvpn_rotate:
+                mode_desc = f"NordVPN auto-rotate ({','.join(self._nordvpn_countries)})"
+            else:
+                mode_desc = f"代理池={len(self._proxy_pool)}"
             self._last_message = (
                 f"批量调度已启动 (并发={self._concurrency}, "
                 f"{mode_desc}, max_per_ip={self._max_per_ip})"
@@ -328,7 +341,9 @@ class AutoLoopController:
                 "stop_on_reject": self._stop_on_reject,
                 "nordvpn": {
                     "enabled": self._nordvpn_rotate,
+                    "provider": self._vpn_provider,
                     "countries": list(self._nordvpn_countries),
+                    "regions": list(self._pia_regions),
                     "node": self._nord_rotator.state.node if self._nord_rotator else "",
                     "ip": self._nord_rotator.state.ip if self._nord_rotator else "",
                     "cc": self._nord_rotator.state.cc if self._nord_rotator else "",
@@ -380,11 +395,14 @@ class AutoLoopController:
 
     # ──────────────────────── NordVPN 协同换IP ────────────────────────
 
+    def _vpn_label(self) -> str:
+        return "PIA" if self._vpn_provider == "pia" else "NordVPN"
+
     def _nord_node_label_locked(self) -> str:
         if self._nord_rotator and self._nord_rotator.state.node:
             st = self._nord_rotator.state
             return f"{st.node} ({st.ip})" if st.ip else st.node
-        return "NordVPN"
+        return self._vpn_label()
 
     def _request_nordvpn_rotation_locked(self, reason: str) -> None:
         self._nord_rotate_needed = True
@@ -392,27 +410,40 @@ class AutoLoopController:
         self._nord_ready.clear()
 
     def _prepare_nordvpn_start(self) -> bool:
+        vpn_label = self._vpn_label()
+        targets_desc = ",".join(self._pia_regions if self._vpn_provider == "pia" else self._nordvpn_countries)
         try:
-            rotator = nordvpn.NordVPNRotator(self._nordvpn_countries, live_fetch=True)
-            info = nordvpn.get_exit_info()
+            if self._vpn_provider == "pia":
+                rotator = piavpn.PIARotator(self._pia_regions)
+                pia_ok, pia_reg = piavpn.is_pia_connected(rotator.regions)
+                info = nordvpn.get_exit_info() if pia_ok else {}
+                can_reuse = bool(pia_ok and info.get("ip") and not rotator.is_ip_bad(info.get("ip") or ""))
+                reuse_node = f"PIA: {pia_reg}" if pia_reg else "PIA"
+            else:
+                rotator = nordvpn.NordVPNRotator(self._nordvpn_countries, live_fetch=True)
+                info = nordvpn.get_exit_info()
+                cc_pre = (info.get("cc") or "").upper()
+                can_reuse = bool(info.get("ip") and cc_pre in rotator.countries and not rotator.is_ip_bad(info.get("ip") or ""))
+                reuse_node = f"Hiện tại ({cc_pre})"
+
             cc = (info.get("cc") or "").upper()
             cur_ip = (info.get("ip") or "").strip()
-            if cur_ip and cc in rotator.countries and not rotator.is_ip_bad(cur_ip):
+            if can_reuse and cur_ip:
                 rotator.state = nordvpn.NordRotationState(
-                    node=f"Hiện tại ({cc})",
+                    node=reuse_node,
                     ip=cur_ip,
-                    cc=cc,
+                    cc=cc or (rotator.countries[0] if rotator.countries else ""),
                     city=info.get("city") or "",
                 )
                 hist_id = db.log_nord_switch(
-                    rotator.state.node, cur_ip, cc, info.get("city") or "", "Khởi động sẵn trên IP hiện tại"
+                    rotator.state.node, cur_ip, rotator.state.cc, info.get("city") or "", "Khởi động sẵn trên IP hiện tại"
                 )
                 with self._lock:
                     self._nord_rotator = rotator
                     self._nord_hist_id = hist_id
                     self._nord_epoch = 1
                     self._last_message = (
-                        f"NordVPN sẵn sàng: {cur_ip} ({cc}), pool {rotator.pool_size} node (bỏ qua {rotator.bad_count} node xấu)"
+                        f"{vpn_label} sẵn sàng: {cur_ip} ({rotator.state.cc}), pool {rotator.pool_size} mục (bỏ qua {rotator.bad_count} IP/node xấu)"
                     )
                 self._broadcast("state", self._snapshot())
                 return True
@@ -422,16 +453,15 @@ class AutoLoopController:
                 if cur_ip and rotator.is_ip_bad(cur_ip):
                     rotator.state.ip = cur_ip
                     self._last_message = (
-                        f"🔄 IP hiện tại {cur_ip} ({cc}) vừa bị chặn ở lượt trước — đang nhảy sang node mới..."
+                        f"🔄 IP hiện tại {cur_ip} ({cc}) vừa bị chặn ở lượt trước — đang nhảy sang IP mới..."
                     )
                 else:
                     self._last_message = (
-                        f"🔄 IP hiện tại ({cur_ip or '?'} / {cc or '?'}) "
-                        f"chưa thuộc {','.join(rotator.countries)}, đang chuyển NordVPN..."
+                        f"🔄 Đang kết nối {vpn_label} ({targets_desc})..."
                     )
             self._broadcast("state", self._snapshot())
             st = rotator.rotate_next(stop_event=self._stop_event)
-            hist_id = db.log_nord_switch(st.node, st.ip, st.cc, st.city, "Khởi động chuyển vùng NordVPN")
+            hist_id = db.log_nord_switch(st.node, st.ip, st.cc, st.city, f"Khởi động chuyển vùng {vpn_label}")
             with self._lock:
                 self._nord_hist_id = hist_id
                 self._nord_epoch = 1
@@ -442,7 +472,7 @@ class AutoLoopController:
         except InterruptedError:
             return False
         except Exception as exc:
-            msg = f"Không khởi tạo được NordVPN ({','.join(self._nordvpn_countries)}): {exc}"
+            msg = f"Không khởi tạo được {vpn_label} ({targets_desc}): {exc}"
             with self._lock:
                 self._last_message = msg
             self._broadcast("circuit_break", {"reason": msg})
@@ -450,12 +480,13 @@ class AutoLoopController:
             return False
 
     def _execute_nordvpn_rotation(self) -> None:
+        vpn_label = self._vpn_label()
         try:
             with self._lock:
                 in_flight = self._nord_in_flight
                 reason = self._nord_rotate_reason
                 self._last_message = (
-                    f"🔄 {reason} — chờ {in_flight} luồng chạy xong để xoay NordVPN..."
+                    f"🔄 {reason} — chờ {in_flight} luồng chạy xong để xoay {vpn_label}..."
                 )
             self._broadcast("state", self._snapshot())
 
@@ -476,9 +507,10 @@ class AutoLoopController:
                 cur_node = rotator.state.node if rotator else ""
                 node_ok = self._nord_node_ok
 
-            if empty_streak >= 12:
+            max_empty = 18 if self._vpn_provider == "pia" else 12
+            if empty_streak >= max_empty:
                 self._trigger_pause_alert(
-                    "Đã xoay 12 node NordVPN liên tiếp đều bị chặn — tạm dừng để kiểm tra (bấm Tiếp tục sẽ tự nhảy sang node mới)"
+                    f"Đã xoay {max_empty} IP {vpn_label} liên tiếp đều bị chặn — tạm dừng để kiểm tra (bấm Tiếp tục sẽ tự nhảy sang IP mới)"
                 )
                 return
 
@@ -487,23 +519,24 @@ class AutoLoopController:
             if node_ok == 0 and (cur_node or rotator.state.ip):
                 rotator.mark_bad(cur_node, rotator.state.ip)
 
+            targets_desc = ",".join(self._pia_regions if self._vpn_provider == "pia" else rotator.countries)
             with self._lock:
-                self._last_message = f"🔄 Đang chuyển sang node NordVPN mới ({','.join(rotator.countries)})..."
+                self._last_message = f"🔄 Đang chuyển sang IP {vpn_label} mới ({targets_desc})..."
             self._broadcast("state", self._snapshot())
 
             st = rotator.rotate_next(stop_event=self._stop_event)
-            hist_id = db.log_nord_switch(st.node, st.ip, st.cc, st.city, reason or "Xoay node NordVPN")
+            hist_id = db.log_nord_switch(st.node, st.ip, st.cc, st.city, reason or f"Xoay {vpn_label}")
             with self._lock:
                 self._nord_hist_id = hist_id
                 self._nord_node_ok = 0
                 self._nord_epoch += 1
                 self._ip_switches += 1
                 self._last_message = f"🔄 Đã xoay sang {st.node} ({st.ip} · {st.cc})"
-            logger.info(f"[auto_loop][nordvpn] Đổi node -> {st.node} ({st.ip} {st.cc})")
+            logger.info(f"[auto_loop][{vpn_label}] Đổi IP -> {st.node} ({st.ip} {st.cc})")
         except InterruptedError:
             pass
         except Exception as exc:
-            self._trigger_pause_alert(f"Xoay node NordVPN thất bại: {exc}")
+            self._trigger_pause_alert(f"Xoay {vpn_label} thất bại: {exc}")
         finally:
             with self._lock:
                 self._nord_rotate_needed = False
@@ -569,6 +602,11 @@ class AutoLoopController:
         except Exception as exc:
             logger.exception(f"manage_loop 异常: {exc}")
         finally:
+            if self._nordvpn_rotate and self._vpn_provider == "pia":
+                try:
+                    piavpn.disconnect_pia(max_wait=10.0)
+                except Exception:
+                    pass
             with self._lock:
                 self._state = AutoLoopState.STOPPED
                 self._worker_status.clear()
@@ -859,6 +897,8 @@ class AutoLoopController:
                     err_low = err.lower()
                     is_mail_err = (
                         "peemail" in err_low
+                        or "mail_tm" in err_low
+                        or "mail.tm" in err_low
                         or "otp_timeout" in cat
                         or "imap" in err_low
                         or "mail_provider" in err_low

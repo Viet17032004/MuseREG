@@ -5,7 +5,7 @@ import { storeToRefs } from 'pinia'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   autoStart, autoPause, autoResume, autoStop,
-  nordRotateNow, nordStats, nordResetBad, nordClearStats,
+  nordRotateNow, piaDisconnect, nordStats, nordResetBad, nordClearStats,
 } from '@/api/register'
 import { fmtTime } from '@/api/request'
 import { useFormStore, proxyText } from '@/stores/form'
@@ -103,19 +103,57 @@ watch(
   () => { loadIpStats() },
 )
 
+const PIA_REGION_OPTS = [
+  { slug: 'taiwan', label: 'Taiwan (TW)' },
+  { slug: 'tw-streaming-optimized', label: 'TW Streaming (TW)' },
+  { slug: 'hong-kong', label: 'Hong Kong' },
+  { slug: 'jp-tokyo', label: 'Japan Tokyo (JP)' },
+  { slug: 'jp-streaming-optimized', label: 'JP Streaming (JP)' },
+  { slug: 'singapore', label: 'Singapore (SG)' },
+  { slug: 'sg-streaming-optimized', label: 'SG Streaming (SG)' },
+  { slug: 'new-zealand', label: 'New Zealand (NZ)' },
+  { slug: 'au-sydney', label: 'Australia Sydney (AU)' },
+]
+const disconnectingPia = ref(false)
+
+function piaRegionsStr() {
+  const arr = form.value.autoPiaRegions
+  return Array.isArray(arr) && arr.length ? arr.join(',') : 'taiwan,tw-streaming-optimized'
+}
+
 async function rotateNordManual() {
   if (rotatingNord.value) return
   rotatingNord.value = true
+  const prov = form.value.autoVpnProvider || 'nordvpn'
   try {
     const cs = Array.isArray(form.value.autoNordCountries) && form.value.autoNordCountries.length
       ? form.value.autoNordCountries.join(',')
       : 'TW,HK,NZ'
-    const res = await nordRotateNow(cs)
-    ElMessage.success(`Đã đổi NordVPN sang ${res.node} (${res.ip} · ${res.cc})`)
+    const res = await nordRotateNow({
+      provider: prov,
+      countries: cs,
+      pia_regions: piaRegionsStr(),
+    })
+    ElMessage.success(`Đã đổi ${prov === 'pia' ? 'PIA' : 'NordVPN'} sang ${res.node} (${res.ip} · ${res.cc})`)
   } catch (e) {
-    ElMessage.error('Đổi node NordVPN thất bại: ' + e.message)
+    ElMessage.error(`Đổi ${prov === 'pia' ? 'PIA' : 'NordVPN'} thất bại: ` + e.message)
   } finally {
     rotatingNord.value = false
+  }
+}
+
+async function disconnectPiaManual() {
+  if (disconnectingPia.value) return
+  disconnectingPia.value = true
+  try {
+    const res = await piaDisconnect()
+    const ip = res?.exit?.ip || '?'
+    const cc = res?.exit?.cc || '?'
+    ElMessage.success(`Đã ngắt PIA (IP hiện tại: ${ip} · ${cc})`)
+  } catch (e) {
+    ElMessage.error('Ngắt PIA thất bại: ' + e.message)
+  } finally {
+    disconnectingPia.value = false
   }
 }
 
@@ -141,7 +179,9 @@ async function start() {
       auto_pool_own_code: !!form.value.autoPoolOwnCodeBatch,
       stop_on_reject: !!form.value.autoStopOnReject,
       nordvpn_rotate: !!form.value.autoNordRotate,
+      vpn_provider: form.value.autoVpnProvider || 'nordvpn',
       nordvpn_countries: cs,
+      pia_regions: piaRegionsStr(),
     })
     ElMessage.success('Đã khởi chạy lô đăng ký tự động Muse')
   } catch (e) { ElMessage.error('Khởi chạy thất bại: ' + e.message) }
@@ -223,17 +263,32 @@ async function call(fn, name) {
         </div>
       </el-form-item>
 
-      <el-form-item label="Tự xoay NordVPN (Split Tunneling)" style="margin-bottom: 12px">
+      <el-form-item label="Tự xoay VPN (PIA / NordVPN)" style="margin-bottom: 12px">
         <div style="display: flex; align-items: center; gap: 14px; flex-wrap: wrap">
           <el-switch
             v-model="form.autoNordRotate"
-            active-text="Bật tự xoay node NordVPN"
+            active-text="Bật tự xoay VPN"
             inactive-text="Dùng Proxy kho / đơn lẻ"
           />
-          <el-checkbox-group v-if="form.autoNordRotate" v-model="form.autoNordCountries" :min="1">
+          <el-radio-group v-if="form.autoNordRotate" v-model="form.autoVpnProvider" size="small">
+            <el-radio-button value="pia">PIA VPN (piactl)</el-radio-button>
+            <el-radio-button value="nordvpn">NordVPN (Split)</el-radio-button>
+          </el-radio-group>
+          <el-checkbox-group
+            v-if="form.autoNordRotate && (form.autoVpnProvider || 'nordvpn') === 'nordvpn'"
+            v-model="form.autoNordCountries"
+            :min="1"
+          >
             <el-checkbox value="TW">Taiwan (TW · 39 node)</el-checkbox>
             <el-checkbox value="HK">Hong Kong (HK · 32 node)</el-checkbox>
             <el-checkbox value="NZ">New Zealand (NZ · 31 node)</el-checkbox>
+          </el-checkbox-group>
+          <el-checkbox-group
+            v-if="form.autoNordRotate && form.autoVpnProvider === 'pia'"
+            v-model="form.autoPiaRegions"
+            :min="1"
+          >
+            <el-checkbox v-for="r in PIA_REGION_OPTS" :key="r.slug" :value="r.slug">{{ r.label }}</el-checkbox>
           </el-checkbox-group>
           <el-button
             v-if="form.autoNordRotate"
@@ -242,11 +297,23 @@ async function call(fn, name) {
             :loading="rotatingNord"
             @click="rotateNordManual"
           >
-            Đổi node ngay
+            {{ form.autoVpnProvider === 'pia' ? 'Đổi IP PIA ngay' : 'Đổi node ngay' }}
+          </el-button>
+          <el-button
+            v-if="form.autoNordRotate && form.autoVpnProvider === 'pia'"
+            size="small"
+            type="warning"
+            plain
+            :disabled="!canStart"
+            :loading="disconnectingPia"
+            @click="disconnectPiaManual"
+          >
+            Ngắt PIA
           </el-button>
         </div>
         <div v-if="form.autoNordRotate" class="hint" style="width: 100%; margin-top: 4px">
-          Đạt <code>max_per_ip</code> nick thành công (hoặc node dính <code>403</code>/<code>waitlist</code>), hệ thống tự chờ các luồng đang chạy dở xong rồi gọi <code>NordVPN.exe</code> xoay sang node sạch kế tiếp.
+          Đạt <code>max_per_ip</code> nick thành công (hoặc IP dính <code>403</code>/<code>checkpoint</code>/<code>waitlist</code>), hệ thống tự chờ các luồng đang chạy dở xong rồi gọi
+          <code>{{ form.autoVpnProvider === 'pia' ? 'piactl.exe' : 'NordVPN.exe' }}</code> xoay sang IP sạch kế tiếp.
           <span v-if="nordInfo.enabled">
             · Hiện tại: <b>{{ nordInfo.node || '...' }}</b>
             <span v-if="nordInfo.ip"> ({{ nordInfo.ip }} · {{ nordInfo.cc }})</span>

@@ -31,7 +31,9 @@ const defaults = {
   autoResolveIp: true,
   autoStopOnReject: true,
   autoNordRotate: true,
+  autoVpnProvider: 'nordvpn',
   autoNordCountries: ['TW', 'HK', 'NZ'],
+  autoPiaRegions: ['taiwan', 'tw-streaming-optimized'],
 }
 
 export function proxyText(form) {

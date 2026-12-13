@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from auth_flow import fetch_account_invite_info, redeem_registered_account
 
-from . import db, nordvpn
+from . import db, nordvpn, piavpn
 
 logger = logging.getLogger("cross_invite")
 
@@ -609,18 +609,32 @@ class CrossInviteController:
         self._nord_barrier = None
         self._nord_uses = 0
         self._nord_max_per_ip = max(1, int(cfg.get("max_per_ip") or 40))
+        self._vpn_provider = str(cfg.get("vpn_provider") or "nordvpn").strip().lower()
         if cfg.get("nordvpn_rotate") and not proxies:
-            countries = nordvpn.parse_countries(cfg.get("nordvpn_countries"))
-            rot = nordvpn.NordVPNRotator(countries, live_fetch=True)
-            info = nordvpn.get_exit_info(fast=True)
-            cc = (info.get("cc") or "").upper()
-            if info.get("ip") and cc in rot.countries:
-                rot.state = nordvpn.NordRotationState(
-                    node=f"Hiện tại ({cc})", ip=info["ip"], cc=cc, city=info.get("city") or ""
-                )
+            if self._vpn_provider == "pia":
+                regions = piavpn.parse_regions(cfg.get("pia_regions"))
+                rot = piavpn.PIARotator(regions)
+                pia_ok, pia_reg = piavpn.is_pia_connected(rot.regions)
+                info = nordvpn.get_exit_info(fast=True) if pia_ok else {}
+                if pia_ok and info.get("ip"):
+                    rot.state = nordvpn.NordRotationState(
+                        node=f"PIA: {pia_reg}", ip=info["ip"], cc=(info.get("cc") or "TW").upper(), city=info.get("city") or ""
+                    )
+                else:
+                    self._log(f"🔄 Đang kết nối PIA ({','.join(rot.regions)})...")
+                    rot.rotate_next(stop_event=self._stop_event)
             else:
-                self._log(f"🔄 IP hiện tại chưa thuộc {','.join(rot.countries)}, đang chuyển NordVPN...")
-                rot.rotate_next(stop_event=self._stop_event)
+                countries = nordvpn.parse_countries(cfg.get("nordvpn_countries"))
+                rot = nordvpn.NordVPNRotator(countries, live_fetch=True)
+                info = nordvpn.get_exit_info(fast=True)
+                cc = (info.get("cc") or "").upper()
+                if info.get("ip") and cc in rot.countries:
+                    rot.state = nordvpn.NordRotationState(
+                        node=f"Hiện tại ({cc})", ip=info["ip"], cc=cc, city=info.get("city") or ""
+                    )
+                else:
+                    self._log(f"🔄 IP hiện tại chưa thuộc {','.join(rot.countries)}, đang chuyển NordVPN...")
+                    rot.rotate_next(stop_event=self._stop_event)
             self._nord_rotator = rot
             self._nord_barrier = _NordBarrier(
                 rot,
@@ -628,7 +642,7 @@ class CrossInviteController:
                 stop_event=self._stop_event,
                 log_fn=self._log,
             )
-            self._log(f"NordVPN sẵn sàng: {rot.state.node} ({rot.state.ip} · {rot.state.cc})")
+            self._log(f"{'PIA' if self._vpn_provider == 'pia' else 'NordVPN'} sẵn sàng: {rot.state.node} ({rot.state.ip} · {rot.state.cc})")
 
         try:
             mode = self._mode
@@ -657,6 +671,11 @@ class CrossInviteController:
             logger.exception("[cross_invite] Lỗi không mong đợi")
             self._log(f"Lỗi hệ thống: {exc}", "error")
         finally:
+            if self._vpn_provider == "pia" and self._nord_rotator is not None:
+                try:
+                    piavpn.disconnect_pia(max_wait=10.0)
+                except Exception:
+                    pass
             with self._lock:
                 self._state = "stopped"
             self._log(

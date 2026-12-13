@@ -42,6 +42,7 @@ from . import outlook        # noqa: F401,E402  kind="outlook"
 from . import cf_temp        # noqa: F401,E402  kind="cf_temp"
 from . import icloud_relay   # noqa: F401,E402  kind="icloud_relay"
 from . import peemail        # noqa: F401,E402  kind="peemail"
+from . import mail_tm        # noqa: F401,E402  kind="mail_tm"
 
 __all__ = [
     "MailProvider",

@@ -471,6 +471,7 @@ def test_muse_flow_end_to_end_mock():
         assert res.ip == "133.242.10.20"
         assert early_saved == ["uid_mock_88"]
         assert harvested == [("HARVESTED-CODE-99", "test_muse@icloud.com")]
+    assert MuseFlow(impersonate="auto").impersonate != "auto"
     print("[PASS] muse_flow_end_to_end_mock")
 
 

@@ -167,7 +167,8 @@ def create_http_session(
     """
     normalized_proxy = normalize_proxy(proxy)
     if _HAS_CFFI:
-        session = CffiSession(impersonate=impersonate)
+        from musepy.client import resolve_impersonate_profile
+        session = CffiSession(impersonate=resolve_impersonate_profile(impersonate))
         # 使用显式配置，避免被系统 HTTP(S)_PROXY 隐式污染。
         session.trust_env = False
         if normalized_proxy:

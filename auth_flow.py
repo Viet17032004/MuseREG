@@ -19,7 +19,14 @@ from curl_cffi import requests as cr
 
 from musepy import caa as _caa
 from musepy import falco as _falco
-from musepy.client import MuseClient, MuseError, direct_curl_options, normalize_proxy, random_dob
+from musepy.client import (
+    MuseClient,
+    MuseError,
+    direct_curl_options,
+    normalize_proxy,
+    random_dob,
+    resolve_impersonate_profile,
+)
 from musepy.runner import GIVEN_NAMES, PRE_SEND_STAGES, SURNAMES, TRANSPORT_MARKERS
 
 logger = logging.getLogger("muse.flow")
@@ -72,7 +79,7 @@ def resolve_exit_ip(proxy: Optional[str], impersonate: str = "chrome142", timeou
     """通过 ipify 查询当前代理出口 IP（兼容 IPv4 / IPv6）。"""
     px = normalize_proxy(proxy)
     s = cr.Session(
-        impersonate=impersonate,
+        impersonate=resolve_impersonate_profile(impersonate),
         proxies={"http": px, "https": px} if px else {"http": "", "https": ""},
         curl_options=direct_curl_options(px),
         timeout=timeout,
@@ -174,7 +181,7 @@ class MuseFlow:
         on_own_code: Optional[Callable[[str, str], None]] = None,
     ):
         self.proxy = (proxy or "").strip() or None
-        self.impersonate = (impersonate or "chrome142").strip()
+        self.impersonate = resolve_impersonate_profile(impersonate)
         self.lang = (lang or "ja").strip()
         self.otp_timeout = max(15, int(otp_timeout or 45))
         is_ja = self.lang.lower().startswith("ja")

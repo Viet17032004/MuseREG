@@ -691,6 +691,14 @@ class MuseClient:
                         data = {**data, **post_data}
         return _parse_invite_payload(data, status_code=200)
 
+    def auth_check(self):
+        """Query POST /api/auth/check to detect checkpointRequired / hatchAdmissionInvalidated."""
+        return self.s.post(
+            BASE + "/api/auth/check",
+            impersonate=self.fp,
+            headers=self._h(HEADERS_JSON),
+        )
+
     def is_live(self):
         try:
             return self.invite().status_code == 200

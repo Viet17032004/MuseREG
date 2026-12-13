@@ -172,7 +172,8 @@ const REG_STATUS = {
 
 const LIVE_TYPE = {
   live: 'success',
-  forbidden: 'warning',
+  checkpoint: 'warning',
+  forbidden: 'danger',
   token_invalid: 'danger',
   error: 'danger',
 }
@@ -203,33 +204,69 @@ function collectEmails(mode) {
 }
 
 async function doCheck(mode) {
-  const emails = collectEmails(mode)
-  if (!emails.length) { ElMessage.info('Hiện không có tài khoản nào cần kiểm tra'); return }
-  checking.value = true
-  checkResult.value = `Đang kiểm tra... (${emails.length} TK)`
-  try {
-    const { results, pooled_new } = await checkLive({
+  const isEntire = mode === 'entire' || mode === 'unchecked_all'
+  let payload
+  if (mode === 'entire') {
+    if (!total.value) { ElMessage.info('Hiện không có tài khoản nào cần kiểm tra'); return }
+    payload = {
+      all: true,
+      filter: filter.value,
+      proxy: proxyText(form.value),
+      fetch_own_code: true,
+      auto_pool_own_code: !!form.value.autoPoolOwnCode,
+      concurrency: 10,
+    }
+    checkResult.value = `Đang kiểm tra toàn bộ lọc... (${total.value} TK)`
+  } else if (mode === 'unchecked_all') {
+    payload = {
+      all: true,
+      filter: 'unchecked',
+      proxy: proxyText(form.value),
+      fetch_own_code: true,
+      auto_pool_own_code: !!form.value.autoPoolOwnCode,
+      concurrency: 10,
+    }
+    checkResult.value = 'Đang kiểm tra tất cả tài khoản chưa đo...'
+  } else {
+    const emails = collectEmails(mode)
+    if (!emails.length) { ElMessage.info('Hiện không có tài khoản nào cần kiểm tra'); return }
+    payload = {
       emails,
       proxy: proxyText(form.value),
       fetch_own_code: true,
       auto_pool_own_code: !!form.value.autoPoolOwnCode,
-    })
-    let live = 0, forbidden = 0, invalid = 0, err = 0
-    for (const [email, info] of Object.entries(results)) {
+      concurrency: 10,
+    }
+    checkResult.value = `Đang kiểm tra... (${emails.length} TK)`
+  }
+  checking.value = true
+  try {
+    const { results, pooled_new, summary: chkSum } = await checkLive(payload)
+    let live = 0, checkpoint = 0, forbidden = 0, invalid = 0, err = 0
+    for (const [email, info] of Object.entries(results || {})) {
       const row = rows.value.find((r) => r.email === email)
       if (row) {
         row.live_check = info
         if (info.own_code && !row.own_code) row.own_code = info.own_code
       }
       if (info.status === 'live') live++
+      else if (info.status === 'checkpoint') checkpoint++
       else if (info.status === 'forbidden') forbidden++
       else if (info.status === 'token_invalid') invalid++
       else err++
     }
-    const parts = [`Hoàn tất: ${live} sống (200), ${forbidden} không quyền (403), ${invalid} hết hạn (401)`]
+    if (chkSum) {
+      live = chkSum.live ?? live
+      checkpoint = chkSum.checkpoint ?? checkpoint
+      forbidden = chkSum.forbidden ?? forbidden
+      invalid = chkSum.token_invalid ?? invalid
+      err = chkSum.error ?? err
+    }
+    const parts = [`Hoàn tất: ${live} sống (200)`, `${checkpoint} bị xác minh (Checkpoint)`, `${forbidden} mất quyền (403)`, `${invalid} hết hạn (401)`]
     if (err) parts.push(`${err} lỗi mạng`)
     if (pooled_new) parts.push(`Thu hồi thêm ${pooled_new} mã mời`)
     checkResult.value = parts.join(' · ')
+    if (isEntire) await load(false)
     statsStore.refresh()
   } catch (e) {
     checkResult.value = ''
@@ -581,11 +618,11 @@ onActivated(() => load())
         </el-col>
         <el-col :xs="12" :sm="6">
           <el-card shadow="hover" style="cursor: pointer" @click="setFilter('live')">
-            <div class="hint">Đã đo sống (200) / Mã riêng</div>
+            <div class="hint">Đã đo sống / Bị xác minh</div>
             <div style="font-size: 22px; font-weight: 700; color: var(--el-color-primary)">
               {{ summary.checked_live || 0 }}
-              <span style="font-size: 14px; font-weight: 500; color: var(--el-text-color-secondary)">
-                / {{ summary.own_codes || 0 }} mã
+              <span style="font-size: 14px; font-weight: 500; color: var(--el-color-warning)">
+                / {{ summary.checked_checkpoint || 0 }} xác minh
               </span>
             </div>
           </el-card>
@@ -611,6 +648,7 @@ onActivated(() => load())
           <el-option label="Có mã mời riêng" value="has_own_code" />
           <el-option label="Chưa kiểm tra" value="unchecked" />
           <el-option label="Còn sống (200)" value="live" />
+          <el-option label="Bị xác minh (Checkpoint)" value="checkpoint" />
           <el-option label="Không quyền / Hết hạn" value="token_invalid" />
           <el-option :label="`Thùng rác (${summary.trash || 0})`" value="trash" />
         </el-select>
@@ -641,8 +679,11 @@ onActivated(() => load())
             <el-option v-for="p in proxyList" :key="p" :label="p" :value="p" />
           </el-select>
 
-          <el-button :loading="checking" @click="doCheck('unchecked')">Kiểm tra chưa đo</el-button>
+          <el-button :loading="checking" @click="doCheck('unchecked_all')">Kiểm tra chưa đo</el-button>
           <el-button :loading="checking" @click="doCheck('all')">Kiểm tra trang này</el-button>
+          <el-button :loading="checking" type="warning" plain :disabled="!total" @click="doCheck('entire')">
+            Kiểm tra toàn kho ({{ total }})
+          </el-button>
           <el-button :loading="checking" :disabled="!selectedCount" @click="doCheck('selected')">
             Kiểm tra đã chọn ({{ selectedCount }})
           </el-button>

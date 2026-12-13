@@ -626,8 +626,34 @@ def check_account_live(
 
     client = MuseClient(proxy=proxy, impersonate=impersonate, lang=lang, timeout=45)
     try:
+        if cred.get("cookie_header"):
+            client.set_cookie_header(cred.get("cookie_header") or "")
         client.set_session_cookie(sess_val)
         resp = client.invite()
+
+        # Always verify /api/auth/check when available so checkpointRequired is caught accurately.
+        chk_type = ""
+        chk_url = ""
+        chk_status = 0
+        auth_check_fn = getattr(client, "auth_check", None)
+        if callable(auth_check_fn):
+            try:
+                chk_resp = auth_check_fn()
+                chk_status = int(getattr(chk_resp, "status_code", 0) or 0)
+                if chk_status >= 400:
+                    chk_data = client._json(chk_resp)
+                    chk_type = str(chk_data.get("type") or "").strip()
+                    chk_url = str(chk_data.get("checkpoint_url") or "").strip()
+            except Exception:
+                pass
+
+        if chk_type == "checkpointRequired":
+            return {
+                "status": "checkpoint",
+                "label": "Bị xác minh (Checkpoint)",
+                "checkpoint_url": chk_url,
+            }
+
         if resp.status_code == 200:
             from musepy.client import _parse_invite_payload
             data = client._json(resp)
@@ -647,9 +673,11 @@ def check_account_live(
                 "own_code": own or "",
                 "invite_info": _invite_meta_fields(info),
             }
-        if resp.status_code == 401:
+        if resp.status_code == 401 or chk_status == 401:
             return {"status": "token_invalid", "label": "Phiên hết hạn (401)"}
-        if resp.status_code == 403:
+        if resp.status_code == 403 or chk_status == 403:
+            if chk_type == "hatchAdmissionInvalidated":
+                return {"status": "forbidden", "label": "Mất quyền Hatch (403)"}
             return {"status": "forbidden", "label": "Không quyền Hatch (403)"}
         return {"status": "error", "label": f"HTTP {resp.status_code}"}
     finally:

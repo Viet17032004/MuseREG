@@ -906,6 +906,11 @@ def _registered_where(filt: str, alias: str = "") -> str:
             f"WHERE {cond} AND "
             f"({p}extra_json LIKE '%\"status\": \"live\"%' OR {p}extra_json LIKE '%\"status\":\"live\"%')"
         )
+    if filt == "checkpoint":
+        return (
+            f"WHERE {cond} AND "
+            f"({p}extra_json LIKE '%\"status\": \"checkpoint\"%' OR {p}extra_json LIKE '%\"status\":\"checkpoint\"%')"
+        )
     if filt == "token_invalid":
         return (
             f"WHERE {cond} AND ("
@@ -939,6 +944,10 @@ def registered_stats() -> dict:
         f"SELECT COUNT(*) FROM registered WHERE {active} AND "
         "(extra_json LIKE '%\"status\": \"live\"%' OR extra_json LIKE '%\"status\":\"live\"%')"
     ).fetchone()[0]
+    checked_checkpoint = con.execute(
+        f"SELECT COUNT(*) FROM registered WHERE {active} AND "
+        "(extra_json LIKE '%\"status\": \"checkpoint\"%' OR extra_json LIKE '%\"status\":\"checkpoint\"%')"
+    ).fetchone()[0]
     own_codes = con.execute(
         f"SELECT COUNT(*) FROM registered WHERE {active} AND length(coalesce(own_code, '')) > 0"
     ).fetchone()[0]
@@ -948,6 +957,7 @@ def registered_stats() -> dict:
         "live_10": redeemed + activated,
         "unactivated_7": unactivated_7,
         "checked_live": checked_live,
+        "checked_checkpoint": checked_checkpoint,
         "redeemed": redeemed,
         "activated": activated,
         "waitlist": waitlist,

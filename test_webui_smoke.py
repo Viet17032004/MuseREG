@@ -334,6 +334,29 @@ def test_db_and_fastapi_routes():
             assert r_empty.status_code == 200 and r_empty.json()["deleted"] == 1
             assert client.get("/api/registered?filter=trash").json()["total"] == 0
 
+            # Kiểm tra /api/registered/check_live phân biệt live vs checkpoint vs forbidden + all=True
+            db.save_registered({
+                "email": "cp_user@icloud.com",
+                "account_id": "frl-cp-1",
+                "session_token": "sess_cp_1",
+                "status": "redeemed",
+                "stage": "own_code",
+            })
+            with patch("webui.app.check_account_live") as m_chk:
+                m_chk.side_effect = lambda cred, **kw: (
+                    {"status": "checkpoint", "label": "Bị xác minh (Checkpoint)", "checkpoint_url": "https://auth.meta.com/checkpoints/675270400317265/"}
+                    if cred["email"] == "cp_user@icloud.com"
+                    else {"status": "live", "label": "TK sống (200)", "own_code": "OWN-1"}
+                )
+                r_chk = client.post("/api/registered/check_live", json={"all": True, "filter": "all", "concurrency": 2})
+                assert r_chk.status_code == 200
+                chk_data = r_chk.json()
+                assert chk_data["total_checked"] == 2
+                assert chk_data["summary"]["live"] == 1 and chk_data["summary"]["checkpoint"] == 1
+                assert client.get("/api/registered?filter=checkpoint").json()["total"] == 1
+                assert client.get("/api/registered?filter=all").json()["summary"]["checked_checkpoint"] == 1
+            client.post("/api/registered/bulk_delete", json={"emails": ["cp_user@icloud.com"], "permanent": True})
+
             # Kiểm tra hệ thống version & bảo vệ DB khi đồng bộ update
             from webui import updater
             r_ver = client.get("/api/system/version")

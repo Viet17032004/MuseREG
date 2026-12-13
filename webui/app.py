@@ -121,10 +121,13 @@ class InviteResetReq(BaseModel):
 
 
 class CheckLiveReq(BaseModel):
-    emails: list[str]
+    emails: list[str] = Field(default_factory=list)
+    all: bool = False
+    filter: str = "all"
     proxy: str = ""
     fetch_own_code: bool = True
     auto_pool_own_code: bool = False
+    concurrency: int = 10
 
 
 class RedeemAccountReq(BaseModel):
@@ -546,44 +549,69 @@ def api_export_registered(req: ExportRegisteredReq):
 
 @app.post("/api/registered/check_live")
 def api_check_live(req: CheckLiveReq):
-    """用已存 hatch_sess 请求 GET /api/hatch/invite 检测 Muse 账号存活与权限，并可同步提取自有邀请码。"""
-    if not req.emails:
-        raise HTTPException(400, "emails 不能为空")
+    """Kiểm tra hàng loạt tình trạng sống / bị xác minh (Checkpoint) / hết hạn của tài khoản trong Kho Muse."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    if req.all:
+        emails = list(db.list_registered_emails(filter_rt=req.filter or "all").get("emails") or [])
+    else:
+        emails = [str(e).strip() for e in (req.emails or []) if str(e).strip()]
+    if not emails:
+        raise HTTPException(400, "Chưa chọn tài khoản nào để kiểm tra")
 
     proxy = (req.proxy or "").strip() or None
     checked_at = time.time()
-    results = {}
-    pooled_new = 0
+    workers = max(1, min(20, int(req.concurrency or 10)))
 
-    for email in req.emails:
-        cred = db.get_registered(email)
+    creds: dict[str, Optional[dict]] = {em: db.get_registered(em) for em in emails}
+
+    def _probe(em: str) -> tuple[str, dict]:
+        cred = creds.get(em)
         if not cred:
-            results[email] = {"status": "not_found", "label": "未找到"}
-            continue
+            return em, {"status": "not_found", "label": "Không tìm thấy"}
         try:
-            info = check_account_live(
-                cred, proxy=proxy, fetch_own_code=req.fetch_own_code
-            )
-        except Exception as e:
-            results[email] = {"status": "error", "label": f"网络错误"}
-            logger.warning(f"[check_live] {email} 检测失败: {e}")
-            continue
+            info = check_account_live(cred, proxy=proxy, fetch_own_code=req.fetch_own_code)
+            return em, info
+        except Exception as exc:
+            logger.warning(f"[check_live] {em} lỗi kiểm tra: {exc}")
+            return em, {"status": "error", "label": "Lỗi mạng"}
 
-        own = info.get("own_code") or ""
-        invite_meta = info.get("invite_info") or {}
-        results[email] = info
-        if info["status"] not in ("not_found", "no_session", "error"):
-            db.update_live_check(
-                email,
-                {"status": info["status"], "label": info["label"], "checked_at": checked_at},
-                own_code=own,
-                invite_info=invite_meta,
-            )
-            if own and req.auto_pool_own_code:
-                r_imp = db.import_invite_codes([own], max_uses=30, source=f"check:{email}")
-                pooled_new += int(r_imp.get("inserted") or 0)
+    results: dict[str, dict] = {}
+    pooled_new = 0
+    counts = {"live": 0, "checkpoint": 0, "forbidden": 0, "token_invalid": 0, "error": 0}
 
-    return {"ok": True, "results": results, "pooled_new": pooled_new}
+    with ThreadPoolExecutor(max_workers=min(workers, len(emails))) as pool:
+        for em, info in pool.map(_probe, emails):
+            results[em] = info
+            st = info.get("status") or "error"
+            if st in counts:
+                counts[st] += 1
+            else:
+                counts["error"] += 1
+
+            own = info.get("own_code") or ""
+            invite_meta = info.get("invite_info") or {}
+            if st not in ("not_found", "no_session", "error"):
+                db_payload = {"status": st, "label": info.get("label") or st, "checked_at": checked_at}
+                if info.get("checkpoint_url"):
+                    db_payload["checkpoint_url"] = info["checkpoint_url"]
+                db.update_live_check(
+                    em,
+                    db_payload,
+                    own_code=own,
+                    invite_info=invite_meta,
+                )
+                if own and req.auto_pool_own_code:
+                    r_imp = db.import_invite_codes([own], max_uses=30, source=f"check:{em}")
+                    pooled_new += int(r_imp.get("inserted") or 0)
+
+    return {
+        "ok": True,
+        "results": results,
+        "pooled_new": pooled_new,
+        "total_checked": len(emails),
+        "summary": counts,
+    }
 
 
 @app.post("/api/registered/redeem")
